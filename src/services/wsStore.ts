@@ -1,5 +1,6 @@
 import type { NodeInfo, NodeMetrics, NodeRealtime, TrafficTrendSample } from "@/types/models";
 import { getNodes, getNodesLatestStatus } from "@/services/api";
+import { readNodeSnapshots, writeNodeSnapshots } from "@/services/nodeSnapshotCache";
 
 type Listener = () => void;
 type RealtimePayload = Record<string, unknown>;
@@ -25,6 +26,7 @@ export interface HomeNodeSummary {
   hidden: boolean;
   weight: number;
   online: boolean | null;
+  hasLastSample?: boolean;
   trafficUp: number;
   trafficDown: number;
   netUp: number;
@@ -34,6 +36,7 @@ export interface HomeNodeSummary {
 export interface NodeOnlineSummary {
   uuid: string;
   online: boolean | null;
+  hasLastSample?: boolean;
 }
 
 interface TrafficTrendSeries {
@@ -252,6 +255,7 @@ function shallowEqualNodeInfo(a: NodeInfo, b: NodeInfo) {
     a.public_remark === b.public_remark &&
     a.traffic_limit === b.traffic_limit &&
     a.traffic_limit_type === b.traffic_limit_type &&
+    a.traffic_reset_day === b.traffic_reset_day &&
     a.created_at === b.created_at
     // updated_at 是未展示的心跳字段，不应触发整个节点列表重渲染。
   );
@@ -285,10 +289,7 @@ function updateTrafficTrendSeries(
   online: boolean | null,
 ) {
   if (online === false) {
-    if (!prevSeries.signature && prevSeries.size === 0) {
-      return { series: prevSeries, changed: false };
-    }
-    return { series: EMPTY_TRAFFIC_TREND_SERIES, changed: true };
+    return { series: prevSeries, changed: false };
   }
 
   const safeValue = Number.isFinite(value) && value > 0 ? value : 0;
@@ -347,6 +348,10 @@ function updateTrafficTrendSeries(
 }
 
 let state: State = emptyState();
+let persistedNodeSnapshots: Map<string, NodeMetrics> | null = null;
+const displayedMetrics = new WeakMap<NodeMetrics, NodeMetrics>();
+const displayedHomeSummaries = new WeakMap<HomeNodeSummary[], HomeNodeSummary[]>();
+const displayedOnlineSummaries = new WeakMap<NodeOnlineSummary[], NodeOnlineSummary[]>();
 const visibleNodeListeners = new Set<Listener>();
 const allNodesListeners = new Set<Listener>();
 const homeNodeSummaryListeners = new Set<Listener>();
@@ -413,7 +418,8 @@ function commit(next: State, touches: CommitTouches = {}) {
       ? Array.from(touches.metrics).some(
           (uuid) =>
             (previous.metricsByUuid[uuid]?.online ?? null) !==
-            (next.metricsByUuid[uuid]?.online ?? null),
+            (next.metricsByUuid[uuid]?.online ?? null) ||
+            Boolean(previous.metricsByUuid[uuid]?.updatedAt) !== Boolean(next.metricsByUuid[uuid]?.updatedAt),
         )
       : false);
   state = next;
@@ -521,7 +527,8 @@ function normalizeRealtime(
   metrics: NodeMetrics,
 ): NodeRealtime | null {
   const payload = asRecord(raw);
-  if (Object.keys(payload).length === 0) return null;
+  if (payload.sample_available === false ||
+    !["cpu", "ram", "disk", "network", "net_in", "net_out"].some((key) => key in payload)) return null;
 
   const cpu = asRecord(payload.cpu);
   const ram = asRecord(payload.ram);
@@ -620,9 +627,15 @@ function applyLatestStatus(records: Record<string, unknown>) {
     const rawRecord = records[uuid];
     const online = resolveOnline(rawRecord);
     const realtime = normalizeRealtime(rawRecord, meta, prev);
-    const merged = realtime
+    // 离线心跳不覆盖最后有效帧，也不推进其时间、运行时长或带宽。
+    const canSeedOffline = prev.updatedAt === 0 && asRecord(rawRecord).sample_available === true;
+    const merged = realtime && (online || canSeedOffline)
       ? mergeRealtime(prev, realtime, online)
-      : { ...prev, online };
+      : prev.updatedAt === 0 && asRecord(rawRecord).sample_available === false
+        ? { ...prev, online,
+            trafficUp: asNumber(asRecord(asRecord(rawRecord).network).totalUp, prev.trafficUp),
+            trafficDown: asNumber(asRecord(asRecord(rawRecord).network).totalDown, prev.trafficDown) }
+        : prev.online === online ? prev : { ...prev, online };
 
     if (!shallowEqualMetrics(prev, merged)) {
       if (nextMetricsByUuid === state.metricsByUuid) {
@@ -705,6 +718,7 @@ async function performNodeInfoSync() {
     const metaByUuid: Record<string, NodeInfo> = {};
     const metricsByUuid: Record<string, NodeMetrics> = {};
 
+    persistedNodeSnapshots ??= readNodeSnapshots();
     for (const info of nodes) {
       const prev = state.metaByUuid[info.uuid];
       const isUnchanged = prev != null && shallowEqualNodeInfo(prev, info);
@@ -713,7 +727,7 @@ async function performNodeInfoSync() {
       const previousMetrics = state.metricsByUuid[info.uuid];
       const nextMetrics = previousMetrics
         ? alignEmptyMetricsTotals(previousMetrics, info)
-        : emptyMetrics(info, null);
+        : persistedNodeSnapshots.get(info.uuid) ?? emptyMetrics(info, null);
       metricsByUuid[info.uuid] = nextMetrics;
       if (!isUnchanged) {
         touchedMeta.add(info.uuid);
@@ -793,6 +807,7 @@ async function refreshLatestStatus() {
     if (controller.signal.aborted) return;
     const applied = applyLatestStatus(records);
     const metricsChanged = applied.touchedMetrics.length > 0;
+    if (metricsChanged) writeNodeSnapshots(applied.nextMetricsByUuid);
     const trafficTrendsChanged = applied.touchedTrafficTrends.length > 0;
     const storeStatusChanged = state.failureStreak > 0;
 
@@ -1010,8 +1025,15 @@ export function getNodeMetaSnapshot(uuid: string): NodeInfo | undefined {
   return state.metaByUuid[uuid];
 }
 
-export function getNodeMetricsSnapshot(uuid: string): NodeMetrics | undefined {
-  return state.metricsByUuid[uuid];
+export function getNodeMetricsSnapshot(uuid: string, offlineAsOnline = false): NodeMetrics | undefined {
+  const metrics = state.metricsByUuid[uuid];
+  if (!offlineAsOnline || !metrics || metrics.online !== false || metrics.updatedAt <= 0) return metrics;
+  let display = displayedMetrics.get(metrics);
+  if (!display) {
+    display = { ...metrics, online: true };
+    displayedMetrics.set(metrics, display);
+  }
+  return display;
 }
 
 export function getNodeTrafficTrendSnapshot(uuid: string): {
@@ -1073,7 +1095,7 @@ export function getAllNodeMetaSnapshot(): NodeInfo[] {
   return allNodeMetaSnapshot;
 }
 
-export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
+function getRawHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
   if (homeNodeSummariesSnapshotVersion === storeVersion) return homeNodeSummariesSnapshot;
 
   const next = state.order
@@ -1088,13 +1110,14 @@ export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
         hidden: meta.hidden,
         weight: meta.weight,
         online: metrics?.online ?? null,
+        hasLastSample: (metrics?.updatedAt ?? 0) > 0,
         trafficUp: metrics?.trafficUp ?? 0,
         trafficDown: metrics?.trafficDown ?? 0,
         netUp: metrics?.netUp ?? 0,
         netDown: metrics?.netDown ?? 0,
       };
     })
-    .filter((item): item is HomeNodeSummary => Boolean(item));
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   if (
     next.length === homeNodeSummariesSnapshot.length &&
@@ -1108,6 +1131,7 @@ export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
         prev.hidden === item.hidden &&
         prev.weight === item.weight &&
         prev.online === item.online &&
+        prev.hasLastSample === item.hasLastSample &&
         prev.trafficUp === item.trafficUp &&
         prev.trafficDown === item.trafficDown &&
         prev.netUp === item.netUp &&
@@ -1124,7 +1148,7 @@ export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
   return homeNodeSummariesSnapshot;
 }
 
-export function getNodeOnlineSummariesSnapshot(): NodeOnlineSummary[] {
+function getRawNodeOnlineSummariesSnapshot(): NodeOnlineSummary[] {
   if (nodeOnlineSummariesSnapshotVersion === nodeOnlineSummariesVersion) {
     return nodeOnlineSummariesSnapshot;
   }
@@ -1134,6 +1158,7 @@ export function getNodeOnlineSummariesSnapshot(): NodeOnlineSummary[] {
     .map((uuid) => ({
       uuid,
       online: state.metricsByUuid[uuid]?.online ?? null,
+      hasLastSample: (state.metricsByUuid[uuid]?.updatedAt ?? 0) > 0,
     }));
 
   if (
@@ -1143,7 +1168,7 @@ export function getNodeOnlineSummariesSnapshot(): NodeOnlineSummary[] {
         const previous = nodeOnlineSummariesSnapshot[index];
         return (
           previous?.uuid === item.uuid &&
-          previous.online === item.online
+          previous.online === item.online && previous.hasLastSample === item.hasLastSample
         );
       })
     )
@@ -1152,6 +1177,28 @@ export function getNodeOnlineSummariesSnapshot(): NodeOnlineSummary[] {
   }
   nodeOnlineSummariesSnapshotVersion = nodeOnlineSummariesVersion;
   return nodeOnlineSummariesSnapshot;
+}
+
+export function getHomeNodeSummariesSnapshot(offlineAsOnline = false): HomeNodeSummary[] {
+  const raw = getRawHomeNodeSummariesSnapshot();
+  if (!offlineAsOnline) return raw;
+  let display = displayedHomeSummaries.get(raw);
+  if (!display) {
+    display = raw.map((item) => item.online === false && item.hasLastSample ? { ...item, online: true } : item);
+    displayedHomeSummaries.set(raw, display);
+  }
+  return display;
+}
+
+export function getNodeOnlineSummariesSnapshot(offlineAsOnline = false): NodeOnlineSummary[] {
+  const raw = getRawNodeOnlineSummariesSnapshot();
+  if (!offlineAsOnline) return raw;
+  let display = displayedOnlineSummaries.get(raw);
+  if (!display) {
+    display = raw.map((item) => item.online === false && item.hasLastSample ? { ...item, online: true } : item);
+    displayedOnlineSummaries.set(raw, display);
+  }
+  return display;
 }
 
 if (import.meta.hot) {

@@ -242,6 +242,7 @@ function pickManagedThemeSettings(settings: ResolvedThemeSettings) {
     showGroupTabs: settings.showGroupTabs,
     showRegionBar: settings.showRegionBar,
     showCardGroup: settings.showCardGroup,
+    offlineAsOnline: settings.offlineAsOnline,
     homeGroupOrder: settings.homeGroupOrder,
     enableHomeSort: settings.enableHomeSort,
     homeSortField: settings.homeSortField,
@@ -1836,6 +1837,13 @@ export function ThemeManage() {
             title="卡片显示分组"
             desc="关闭后卡片内不再显示节点分组名（不影响分组筛选栏与备注）。"
             checked={draft.showCardGroup}
+            onPatch={patch}
+          />
+          <ToggleRow
+            field="offlineAsOnline"
+            title="离线节点保留在线显示"
+            desc="默认关闭。开启后，有最后上报数据的离线节点显示在线，并冻结在断线前的状态；未获得快照时无法恢复真实旧数据。关闭后显示真实离线状态。"
+            checked={draft.offlineAsOnline}
             onPatch={patch}
           />
           <ToggleRow

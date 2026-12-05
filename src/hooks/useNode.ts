@@ -21,6 +21,7 @@ import {
   type NodeOnlineSummary,
 } from "@/services/wsStore";
 import type { NodeInfo, NodeMetrics, TrafficTrendSample } from "@/types/models";
+import { useThemeSettings } from "@/hooks/useThemeSettings";
 
 const noopUnsubscribe = () => undefined;
 
@@ -50,14 +51,15 @@ export function useNodeMetrics(uuid: string, enabled = true): NodeMetrics | unde
 }
 
 function useNodeMetricsSnapshot(uuid: string, enabled = true): NodeMetrics | undefined {
+  const { offlineAsOnline } = useThemeSettings();
   const subscribe = useCallback(
     (callback: () => void) =>
       enabled ? subscribeToNodeMetrics(uuid, callback) : noopUnsubscribe,
     [uuid, enabled],
   );
   const getSnapshot = useCallback(
-    () => (enabled ? getNodeMetricsSnapshot(uuid) : undefined),
-    [uuid, enabled],
+    () => (enabled ? getNodeMetricsSnapshot(uuid, offlineAsOnline) : undefined),
+    [uuid, enabled, offlineAsOnline],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
@@ -106,19 +108,23 @@ export function useAllNodeMeta(): NodeInfo[] {
 
 export function useHomeNodeSummaries(): HomeNodeSummary[] {
   useEnsured();
+  const { offlineAsOnline } = useThemeSettings();
+  const getSnapshot = useCallback(() => getHomeNodeSummariesSnapshot(offlineAsOnline), [offlineAsOnline]);
   return useSyncExternalStore(
     subscribeHomeNodeSummaries,
-    getHomeNodeSummariesSnapshot,
-    getHomeNodeSummariesSnapshot,
+    getSnapshot,
+    getSnapshot,
   );
 }
 
 export function useNodeOnlineSummaries(): NodeOnlineSummary[] {
   useEnsured();
+  const { offlineAsOnline } = useThemeSettings();
+  const getSnapshot = useCallback(() => getNodeOnlineSummariesSnapshot(offlineAsOnline), [offlineAsOnline]);
   return useSyncExternalStore(
     subscribeNodeOnlineSummaries,
-    getNodeOnlineSummariesSnapshot,
-    getNodeOnlineSummariesSnapshot,
+    getSnapshot,
+    getSnapshot,
   );
 }
 

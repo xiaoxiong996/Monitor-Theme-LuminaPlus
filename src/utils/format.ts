@@ -154,12 +154,12 @@ function resolveExpireTone(days: number | null | undefined): ExpireTone {
 }
 
 export function formatExpireDays(
-  iso: string | null | undefined,
+  iso: string | number | null | undefined,
   now = Date.now(),
 ): { value: string; unit: string; tone: ExpireTone } {
   const days = getExpireDaysRemaining(iso, now);
   const tone = resolveExpireTone(days);
-  if (days == null) return { value: "—", unit: "", tone };
+  if (days == null) return { value: "∞", unit: "", tone };
   if (tone === "long") return { value: "长期", unit: "", tone };
   if (days > 0) return { value: days.toString(), unit: "天", tone };
   if (days === 0) return { value: "今日", unit: "", tone };

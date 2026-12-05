@@ -84,6 +84,7 @@ export interface ResolvedThemeSettings {
   showGroupTabs: boolean;
   showRegionBar: boolean;
   showCardGroup: boolean;
+  offlineAsOnline: boolean;
   homeGroupOrder: string[];
   enableHomeSort: boolean;
   homeSortField: HomeSortField;
@@ -143,6 +144,7 @@ export const DEFAULT_THEME_SETTINGS: ResolvedThemeSettings = {
   showGroupTabs: true,
   showRegionBar: true,
   showCardGroup: true,
+  offlineAsOnline: false,
   homeGroupOrder: [],
   enableHomeSort: true,
   homeSortField: "default",
@@ -330,6 +332,8 @@ export function normalizeThemeSettings(
     showGroupTabs: enabledUnlessFalse(settings?.showGroupTabs),
     showRegionBar: enabledUnlessFalse(settings?.showRegionBar),
     showCardGroup: enabledUnlessFalse(settings?.showCardGroup),
+    // 仅显式布尔 true 开启；缺省及旧配置保持真实离线显示。
+    offlineAsOnline: settings?.offlineAsOnline === true,
     homeGroupOrder: normalizeHomeGroupOrder(settings?.homeGroupOrder),
     enableHomeSort: enabledUnlessFalse(settings?.enableHomeSort),
     ...normalizeHomeSortDefault(settings?.homeSortField, settings?.homeSortDirection),

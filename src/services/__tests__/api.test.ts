@@ -63,6 +63,18 @@ describe("monitor node adapter", () => {
     });
   });
 
+  it("preserves reset day separately from renewal expiration and never derives it from expiration", () => {
+    expect(monitorNodeToInfo({ ...node, traffic_reset_day: 17 })).toMatchObject({
+      traffic_reset_day: 17,
+      expired_at: "2027-01-01T00:00:00Z",
+    });
+    expect(monitorNodeToInfo({ ...node, traffic_reset_day: 17, expires_at: "2028-05-29T00:00:00Z" }).traffic_reset_day).toBe(17);
+    expect(monitorNodeToInfo(node).traffic_reset_day).toBeNull();
+    for (const day of [0, 32, 1.5, NaN]) {
+      expect(monitorNodeToInfo({ ...node, traffic_reset_day: day }).traffic_reset_day).toBeNull();
+    }
+  });
+
   it("maps rates, resources and monthly traffic without swapping directions", () => {
     expect(monitorNodeToRealtime(node)).toMatchObject({
       online: true,
@@ -73,9 +85,18 @@ describe("monitor node adapter", () => {
     });
   });
 
+  it("keeps actual offline metrics and their last-seen time instead of zero placeholders", () => {
+    expect(monitorNodeToRealtime({ ...node, online: false })).toMatchObject({
+      online: false, sample_available: true, cpu: { usage: 37.5 },
+      ram: { used: 3_000 }, network: { up: 111, down: 222 },
+      uptime: 99, updated_at: node.last_seen,
+    });
+  });
+
   it("keeps monthly counters for an offline node", () => {
     expect(monitorNodeToRealtime({ ...node, online: false, metrics: null })).toMatchObject({
       online: false,
+      sample_available: false,
       network: { up: 0, down: 0, totalUp: 600, totalDown: 400 },
     });
   });

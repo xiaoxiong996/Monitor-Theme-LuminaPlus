@@ -61,6 +61,7 @@ export const NodeInfoSchema = z
     public_remark: looseString.default(""),
     traffic_limit: looseNumber.default(0),
     traffic_limit_type: looseString.default(""),
+    traffic_reset_day: z.number().int().min(1).max(31).nullish().catch(null),
     ipv4: looseString.default(""),
     ipv6: looseString.default(""),
     created_at: looseString.default(""),
@@ -130,6 +131,7 @@ export interface ThemeSettings {
   showGroupTabs?: boolean;
   showRegionBar?: boolean;
   showCardGroup?: boolean;
+  offlineAsOnline?: boolean;
   homeGroupOrder?: string[];
   enableHomeSort?: boolean;
   homeSortField?: "default" | "name" | "speed" | "traffic" | "price";

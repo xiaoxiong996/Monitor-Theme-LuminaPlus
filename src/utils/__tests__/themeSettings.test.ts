@@ -262,6 +262,40 @@ describe("normalizeThemeSettings", () => {
     expect(normalizeThemeSettings({ homeSortField: "nope" } as never).homeSortField).toBe("default");
   });
 
+  it("keeps offline-as-online disabled unless explicitly enabled", () => {
+    expect(DEFAULT_THEME_SETTINGS.offlineAsOnline).toBe(false);
+    for (const input of [undefined, null, {}]) {
+      expect(normalizeThemeSettings(input).offlineAsOnline).toBe(false);
+    }
+    expect(normalizeThemeSettings({ offlineAsOnline: true }).offlineAsOnline).toBe(true);
+    for (const value of [false, null, undefined, "true", "false", 1, 0, [], {}]) {
+      expect(normalizeThemeSettings({ offlineAsOnline: value } as never).offlineAsOnline).toBe(false);
+    }
+  });
+
+  it("preserves the explicit offline display choice across saves without changing other settings", () => {
+    const source = normalizeThemeSettings({
+      defaultAppearance: "dark",
+      showHomeOverview: false,
+      enableHomepageMultiPing: true,
+      homepageMultiPingTaskIds: [4, 2],
+      homepageNodeHistoryHours: { "node-a": [12, 720] },
+      hiddenNodes: ["node-b"],
+    });
+    const enabled = normalizeThemeSettings(
+      JSON.parse(JSON.stringify({ ...source, offlineAsOnline: true })),
+    );
+    expect(enabled.offlineAsOnline).toBe(true);
+    expect(enabled).toEqual({ ...source, offlineAsOnline: true });
+    expect(JSON.stringify(enabled)).not.toBe(JSON.stringify(source));
+
+    const disabled = normalizeThemeSettings(
+      JSON.parse(JSON.stringify({ ...enabled, offlineAsOnline: false })),
+    );
+    expect(disabled).toEqual(source);
+    expect(JSON.stringify(disabled)).toBe(JSON.stringify(source));
+  });
+
   it("keeps fake ping off unless explicitly enabled", () => {
     expect(normalizeThemeSettings({}).fakePingForUnbound).toBe(false);
     expect(normalizeThemeSettings({ fakePingForUnbound: true }).fakePingForUnbound).toBe(true);

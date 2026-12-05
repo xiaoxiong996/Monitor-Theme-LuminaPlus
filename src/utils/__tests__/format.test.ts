@@ -108,18 +108,17 @@ describe("getExpireDaysRemaining / formatExpireDays", () => {
     return new Date(ts).toISOString();
   }
 
-  it("returns null for missing / unparseable input", () => {
-    expect(getExpireDaysRemaining(null)).toBeNull();
-    expect(getExpireDaysRemaining("not-a-date")).toBeNull();
-    expect(formatExpireDays(null)).toEqual({ value: "—", unit: "", tone: "none" });
+  it("displays infinity for missing / empty / unparseable expiry without changing its tone", () => {
+    for (const value of [undefined, null, "", "  ", "not-a-date"]) {
+      expect(getExpireDaysRemaining(value)).toBeNull();
+      expect(formatExpireDays(value)).toEqual({ value: "∞", unit: "", tone: "none" });
+    }
   });
 
-  it("treats legacy 'no expiry' sentinels as no-expiry, not as 已过期", () => {
-    // 防回归:Go 零值时间和数字 0 / -1 这些哨兵值以前会被解析成 1 年 / 2000 / 2001 年,
-    // 把永不过期的节点显示成"已过期"
-    for (const sentinel of ["0001-01-01T00:00:00Z", "0", "-1", ""]) {
+  it("displays infinity for legacy no-expiry sentinels, not 已过期 or 长期", () => {
+    for (const sentinel of [0, -1, "0", "-1", "0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00"]) {
       expect(getExpireDaysRemaining(sentinel)).toBeNull();
-      expect(formatExpireDays(sentinel)).toEqual({ value: "—", unit: "", tone: "none" });
+      expect(formatExpireDays(sentinel)).toEqual({ value: "∞", unit: "", tone: "none" });
     }
   });
 
@@ -142,6 +141,17 @@ describe("getExpireDaysRemaining / formatExpireDays", () => {
 
   it("treats >100y as a long-term purchase", () => {
     expect(formatExpireDays(inDays(40_000))).toEqual({ value: "长期", unit: "", tone: "long" });
+  });
+
+  it("keeps valid expiry tone thresholds and exact expiration boundaries unchanged", () => {
+    expect(formatExpireDays(inDays(31))).toEqual({ value: "31", unit: "天", tone: "ok" });
+    expect(formatExpireDays(inDays(30))).toEqual({ value: "30", unit: "天", tone: "warn" });
+    expect(formatExpireDays(inDays(8))).toEqual({ value: "8", unit: "天", tone: "warn" });
+    expect(formatExpireDays(inDays(7))).toEqual({ value: "7", unit: "天", tone: "critical" });
+    expect(formatExpireDays(inDays(36_500))).toEqual({ value: "36500", unit: "天", tone: "ok" });
+    expect(formatExpireDays(inDays(36_501))).toEqual({ value: "长期", unit: "", tone: "long" });
+    expect(formatExpireDays(new Date(Date.now()).toISOString())).toEqual({ value: "今日", unit: "", tone: "critical" });
+    expect(formatExpireDays(new Date(Date.now() - 1).toISOString())).toEqual({ value: "已过期", unit: "", tone: "critical" });
   });
 
   it("handles the today / expired boundary", () => {

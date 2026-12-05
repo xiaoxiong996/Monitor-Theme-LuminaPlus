@@ -13,6 +13,7 @@ import type {
 } from "@/types/models";
 import { fetchWithTimeout } from "@/utils/abort";
 import type { HistoryWindow } from "@/utils/historyWindow";
+import { normalizeTrafficResetDay } from "@/utils/trafficReset";
 import type { TrafficMetricSeries } from "@/utils/trafficStats";
 
 const DEFAULT_API_TIMEOUT_MS = 12_000;
@@ -83,6 +84,7 @@ interface MonitorNode {
   expires_at?: string | null;
   traffic_limit?: number;
   traffic_mode?: string;
+  traffic_reset_day?: number;
   total_rx?: number;
   total_tx?: number;
   month_rx?: number;
@@ -305,6 +307,7 @@ export function monitorNodeToInfo(node: MonitorNode): NodeInfo {
     public_remark: string(node.public_remark),
     traffic_limit: number(node.traffic_limit),
     traffic_limit_type: string(node.traffic_mode) || "sum",
+    traffic_reset_day: normalizeTrafficResetDay(node.traffic_reset_day),
     ipv4: string(node.ipv4),
     ipv6: string(node.ipv6),
     created_at: "",
@@ -316,9 +319,10 @@ export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown
   const metrics = node.metrics;
   const monthUp = number(node.month_tx, number(metrics?.month_tx));
   const monthDown = number(node.month_rx, number(metrics?.month_rx));
-  if (!node.online || !metrics) {
+  if (!metrics) {
     return {
       online: false,
+      sample_available: false,
       network: { up: 0, down: 0, totalUp: monthUp, totalDown: monthDown },
       ram: { total: number(node.mem_total), used: 0 },
       swap: { total: number(node.swap_total), used: 0 },
@@ -328,7 +332,8 @@ export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown
   }
   const load = Array.isArray(metrics.load) ? metrics.load : [];
   return {
-    online: true,
+    online: node.online === true,
+    sample_available: true,
     cpu: { usage: number(metrics.cpu) },
     ram: { total: number(metrics.mem_total, number(node.mem_total)), used: number(metrics.mem_used) },
     swap: { total: number(metrics.swap_total, number(node.swap_total)), used: number(metrics.swap_used) },
@@ -343,7 +348,7 @@ export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown
     connections: { tcp: number(metrics.tcp), udp: number(metrics.udp) },
     uptime: number(metrics.uptime),
     process: number(metrics.procs),
-    updated_at: Date.now(),
+    updated_at: node.online ? Date.now() : number(node.last_seen),
   };
 }
 
