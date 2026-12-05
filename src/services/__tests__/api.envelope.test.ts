@@ -73,20 +73,22 @@ describe("monitor site metadata adapter", () => {
     await expect(getPublic()).rejects.toMatchObject({ status: 503, path: "/api/me" });
   });
 
-  it("requests the full 30-day Ping window without truncating it to seven days", async () => {
+  it.each([[8, 192], [14, 336], [30, 720], [90, 2160], [365, 8760]])(
+    "requests the full %i-day Ping window as %i hours without truncation",
+    async (days, hours) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       metrics: [], ping: [], probes: [], loss: {},
     }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const history = await getPingRecords("30", 30 * 24);
+    const history = await getPingRecords("30", hours);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/nodes/30/metrics?hours=720&points=720&series=ping",
+      `/api/nodes/30/metrics?hours=${hours}&points=720&series=ping`,
       expect.objectContaining({ credentials: "include" }),
     );
     const windowMs = (history.rangeEndMs ?? 0) - (history.rangeStartMs ?? 0);
-    expect(windowMs).toBe(30 * 24 * 3_600_000);
+    expect(windowMs).toBe(days * 24 * 3_600_000);
   });
 
   it("saves server settings with PUT and reports errors", async () => {

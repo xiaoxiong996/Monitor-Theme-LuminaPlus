@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type uPlot from "uplot";
+import { buildNodeHistoryRanges } from "@/utils/pingHistoryRanges";
 
 // 共享的图表配色。LoadChart 按指标 (cpu/memory/…) 取色，PingChart 按 task 循环取色；
 // 两者都取自这一处单一来源，避免 hex 值在两个图表间漂移。
@@ -67,72 +68,20 @@ export interface ChartTooltipState {
   time: string;
 }
 
-interface TimeRangeOption {
-  label: string;
-  value: number;
-}
-
-// load 和 ping 共用同一套历史区间预设；唯一区别是是否在前面加 "实时" 选项，这由
-// buildHistoryRangeOptions 的 includeRealtime 标志处理，而非改预设列表本身。
-const TIME_RANGE_OPTIONS: TimeRangeOption[] = [
-  { label: "1 小时", value: 1 },
-  { label: "4 小时", value: 4 },
-  { label: "1 天", value: 24 },
-  { label: "7 天", value: 168 },
-  { label: "30 天", value: 720 },
-];
-
-// Ping 历史最长查询 30 天；长时间范围使用服务端聚合数据。
-const PING_TIME_RANGE_OPTIONS: TimeRangeOption[] = TIME_RANGE_OPTIONS.filter(
-  (option) => option.value <= 30 * 24,
-);
-
-function formatRangeLabel(hours: number) {
-  if (hours % 24 === 0) {
-    const days = hours / 24;
-    return `${days} 天`;
-  }
-
-  return `${hours} 小时`;
-}
-
-function buildHistoryRangeOptions(
-  presets: TimeRangeOption[],
-  maxHours: number | null | undefined,
-  includeRealtime: boolean,
+// 负载与 Ping 使用同一份按服务器配置的小时范围。旧 retention 提示值不是硬上限；
+// 是否有历史数据由服务端决定。负载图额外保留实时档，0 不会传给 Ping 请求。
+export function buildLoadTimeRangeOptions(
+  _maxHours: number | null | undefined,
+  customHours?: readonly number[],
 ) {
-  const options = includeRealtime ? [{ label: "实时", value: 0 }] : [];
-  if (!Number.isFinite(maxHours) || !maxHours || maxHours <= 0) {
-    return [...options, ...presets];
-  }
-
-  const safeMaxHours = Math.floor(maxHours);
-  const resolved = presets.filter((option) => option.value <= safeMaxHours);
-  const hasExactMatch = resolved.some((option) => option.value === safeMaxHours);
-  const largestPreset = presets[presets.length - 1]?.value ?? 0;
-
-  // 保留时间大于前端最长快捷档时，不再把它动态追加成 90 天等超长按钮。
-  // 小于最长档的非标准保留时间仍会显示，避免让用户选到后端已清理的数据范围。
-  if (safeMaxHours > 0 && safeMaxHours < largestPreset && !hasExactMatch) {
-    resolved.push({
-      label: formatRangeLabel(safeMaxHours),
-      value: safeMaxHours,
-    });
-  }
-
-  return [...options, ...resolved];
+  return [{ label: "实时", value: 0 }, ...buildNodeHistoryRanges(customHours)];
 }
 
-export function buildLoadTimeRangeOptions(maxHours: number | null | undefined) {
-  return buildHistoryRangeOptions(TIME_RANGE_OPTIONS, maxHours, true);
-}
-
-export function buildPingTimeRangeOptions(maxHours: number | null | undefined) {
-  if (!Number.isFinite(maxHours) || !maxHours || maxHours <= 0) {
-    return [...PING_TIME_RANGE_OPTIONS];
-  }
-  const safeMaxHours = Math.floor(maxHours);
-  return PING_TIME_RANGE_OPTIONS.filter((option) => option.value <= safeMaxHours);
+export function buildPingTimeRangeOptions(
+  _maxHours: number | null | undefined,
+  customHours?: readonly number[],
+) {
+  return buildNodeHistoryRanges(customHours);
 }
 
 const GRID_CHART_DEFAULT = { w: 320, h: 132 };

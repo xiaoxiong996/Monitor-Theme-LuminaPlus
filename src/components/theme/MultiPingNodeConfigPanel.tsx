@@ -25,6 +25,19 @@ import {
   type HomepageMultiPingNodeTaskIds,
 } from "@/utils/pingTasks";
 
+import {
+  buildNodeHistoryRanges,
+  formatNodeHistoryHours,
+  MAX_NODE_HISTORY_HOURS,
+  MAX_PING_HISTORY_DAYS,
+  normalizeNodeHistoryHours,
+  parseNodeHistoryHoursInput,
+  resetNodeHistoryOverrides,
+  resolveNodeHistoryHours,
+  type HomepageNodeHistoryHours,
+  type HomepagePingNodeHistoryDays,
+} from "@/utils/pingHistoryRanges";
+
 type NodeFilter = "all" | "custom" | "default";
 type TaskClientsById = Map<number, ReadonlySet<string>>;
 
@@ -32,6 +45,21 @@ const NODE_ROW_HEIGHT = 64;
 const NODE_LIST_WINDOW_SIZE = 16;
 const NODE_LIST_OVERSCAN = 3;
 const EMPTY_TASK_IDS: number[] = [];
+const FIXED_HISTORY_RANGES = buildNodeHistoryRanges([]);
+const FIXED_HISTORY_HOURS = new Set(FIXED_HISTORY_RANGES.map((range) => range.value));
+
+function hasNodeCustomization(
+  uuid: string,
+  nodeTaskIds: HomepageMultiPingNodeTaskIds,
+  nodeHistoryDays: HomepagePingNodeHistoryDays,
+  nodeHistoryHours: HomepageNodeHistoryHours,
+) {
+  return (
+    Object.prototype.hasOwnProperty.call(nodeTaskIds, uuid) ||
+    Object.prototype.hasOwnProperty.call(nodeHistoryDays, uuid) ||
+    Object.prototype.hasOwnProperty.call(nodeHistoryHours, uuid)
+  );
+}
 
 interface MultiPingNodeConfigPanelProps {
   open: boolean;
@@ -39,10 +67,14 @@ interface MultiPingNodeConfigPanelProps {
   tasks: PingTask[];
   globalTaskIds: number[];
   nodeTaskIds: HomepageMultiPingNodeTaskIds;
+  nodeHistoryDays: HomepagePingNodeHistoryDays;
+  nodeHistoryHours: HomepageNodeHistoryHours;
   saving: boolean;
   saveDisabled: boolean;
   saveError: string | null;
   onChange: (next: HomepageMultiPingNodeTaskIds) => void;
+  onHistoryDaysChange: (next: HomepagePingNodeHistoryDays) => void;
+  onHistoryHoursChange: (next: HomepageNodeHistoryHours) => void;
   onClose: () => void;
   onSave: () => Promise<boolean>;
 }
@@ -75,10 +107,14 @@ export function MultiPingNodeConfigPanel({
   tasks,
   globalTaskIds,
   nodeTaskIds,
+  nodeHistoryDays,
+  nodeHistoryHours,
   saving,
   saveDisabled,
   saveError,
   onChange,
+  onHistoryDaysChange,
+  onHistoryHoursChange,
   onClose,
   onSave,
 }: MultiPingNodeConfigPanelProps) {
@@ -87,6 +123,9 @@ export function MultiPingNodeConfigPanel({
   const [filter, setFilter] = useState<NodeFilter>("all");
   const [selectedUuid, setSelectedUuid] = useState(() => clients[0]?.uuid ?? "");
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
+  const [historyInput, setHistoryInput] = useState("");
+  const [historyUnit, setHistoryUnit] = useState<"hours" | "days">("hours");
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [firstVisibleNodeIndex, setFirstVisibleNodeIndex] = useState(0);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const nodeListRef = useRef<HTMLDivElement>(null);
@@ -107,8 +146,8 @@ export function MultiPingNodeConfigPanel({
     [clients],
   );
   const customCount = useMemo(
-    () => clients.filter((client) => nodeTaskIds[client.uuid]).length,
-    [clients, nodeTaskIds],
+    () => clients.filter((client) => hasNodeCustomization(client.uuid, nodeTaskIds, nodeHistoryDays, nodeHistoryHours)).length,
+    [clients, nodeTaskIds, nodeHistoryDays, nodeHistoryHours],
   );
   const invalidTaskIdsByClient = useMemo(() => {
     const next = new Map<string, number[]>();
@@ -123,7 +162,7 @@ export function MultiPingNodeConfigPanel({
   const filteredClients = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     return clients.filter((client) => {
-      const isCustom = Boolean(nodeTaskIds[client.uuid]);
+      const isCustom = hasNodeCustomization(client.uuid, nodeTaskIds, nodeHistoryDays, nodeHistoryHours);
       if (filter === "custom" && !isCustom) return false;
       if (filter === "default" && isCustom) return false;
       if (group && String(client.group || "").trim() !== group) return false;
@@ -132,7 +171,7 @@ export function MultiPingNodeConfigPanel({
         String(value || "").toLowerCase().includes(keyword),
       );
     });
-  }, [clients, filter, group, nodeTaskIds, search]);
+  }, [clients, filter, group, nodeTaskIds, nodeHistoryDays, nodeHistoryHours, search]);
   const selectedClient = useMemo(
     () =>
       filteredClients.find((client) => client.uuid === selectedUuid) ??
@@ -140,6 +179,13 @@ export function MultiPingNodeConfigPanel({
     [filteredClients, selectedUuid],
   );
   const selectedTaskIds = selectedClient ? nodeTaskIds[selectedClient.uuid] : undefined;
+  const selectedHistoryHours = selectedClient
+    ? resolveNodeHistoryHours(nodeHistoryHours, nodeHistoryDays, selectedClient.uuid)
+    : [];
+  const hasSelectedHistoryOverride = selectedClient
+    ? Object.prototype.hasOwnProperty.call(nodeHistoryHours, selectedClient.uuid) ||
+      Object.prototype.hasOwnProperty.call(nodeHistoryDays, selectedClient.uuid)
+    : false;
   const selectedInvalidTaskIds = selectedClient
     ? (invalidTaskIdsByClient.get(selectedClient.uuid) ?? EMPTY_TASK_IDS)
     : EMPTY_TASK_IDS;
@@ -190,6 +236,11 @@ export function MultiPingNodeConfigPanel({
     if (nodeListRef.current) nodeListRef.current.scrollTop = 0;
   }, [filter, group, search]);
 
+  useEffect(() => {
+    setHistoryInput("");
+    setHistoryError(null);
+  }, [open, selectedClient?.uuid]);
+
   if (!open || typeof document === "undefined") return null;
 
   const selectClient = (uuid: string) => {
@@ -235,6 +286,38 @@ export function MultiPingNodeConfigPanel({
     onChange({ ...nodeTaskIds, [selectedClient.uuid]: nextTaskIds });
   };
 
+  const updateHistoryHours = (hours: number[]) => {
+    if (!selectedClient) return;
+    onHistoryHoursChange({
+      ...nodeHistoryHours,
+      [selectedClient.uuid]: normalizeNodeHistoryHours(hours).filter((value) => !FIXED_HISTORY_HOURS.has(value)),
+    });
+    setHistoryError(null);
+  };
+  const addHistoryRange = () => {
+    if (!selectedClient) return;
+    const hours = parseNodeHistoryHoursInput(historyInput, historyUnit);
+    if (hours == null) {
+      const maximum = historyUnit === "days" ? MAX_PING_HISTORY_DAYS : MAX_NODE_HISTORY_HOURS;
+      setHistoryError(`请输入 1–${maximum} 之间的整数${historyUnit === "days" ? "天" : "小时"}。`);
+      return;
+    }
+    if (selectedHistoryHours.includes(hours) || FIXED_HISTORY_HOURS.has(hours)) {
+      setHistoryError(`${formatNodeHistoryHours(hours)}范围已存在，无需重复添加。`);
+      return;
+    }
+    updateHistoryHours([...selectedHistoryHours, hours]);
+    setHistoryInput("");
+  };
+  const resetHistoryRanges = () => {
+    if (!selectedClient) return;
+    const next = resetNodeHistoryOverrides(nodeHistoryHours, nodeHistoryDays, selectedClient.uuid);
+    onHistoryHoursChange(next.nodeHistoryHours);
+    onHistoryDaysChange(next.legacyDays);
+    setHistoryInput("");
+    setHistoryError(null);
+  };
+
   return createPortal(
     <div className="multi-ping-config-backdrop" onMouseDown={onClose}>
       <section
@@ -254,10 +337,10 @@ export function MultiPingNodeConfigPanel({
               id="multi-ping-config-title"
               className="mt-1 text-[19px] font-semibold text-[var(--text-primary)]"
             >
-              按服务器配置探测点
+              按服务器配置探测点与历史范围
             </h2>
             <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
-              已单独配置 {customCount} / {clients.length} 台，其余自动显示后台分配的全部线路
+              已单独配置 {customCount} / {clients.length} 台（探测点或历史范围），其余使用默认设置
               {invalidClientCount > 0
                 ? `，${invalidClientCount} 台含后台未分配的探测点，首页会隐藏这些线路。`
                 : "。"}
@@ -299,7 +382,7 @@ export function MultiPingNodeConfigPanel({
                   [
                     ["all", `全部 ${clients.length}`],
                     ["custom", `已自定义 ${customCount}`],
-                    ["default", `后台自动 ${clients.length - customCount}`],
+                    ["default", `默认设置 ${clients.length - customCount}`],
                   ] as const
                 ).map(([value, label]) => (
                   <button
@@ -348,6 +431,7 @@ export function MultiPingNodeConfigPanel({
                 {visibleNodeWindow.map((client, windowIndex) => {
                   const clientIndex = nodeWindowStart + windowIndex;
                   const override = nodeTaskIds[client.uuid];
+                  const customized = hasNodeCustomization(client.uuid, nodeTaskIds, nodeHistoryDays, nodeHistoryHours);
                   const invalidIds =
                     invalidTaskIdsByClient.get(client.uuid) ?? EMPTY_TASK_IDS;
                   const active = selectedClient?.uuid === client.uuid;
@@ -386,7 +470,7 @@ export function MultiPingNodeConfigPanel({
                           <AlertTriangle size={12} />
                           未分配
                         </span>
-                      ) : override ? (
+                      ) : customized ? (
                         <span className="multi-ping-config-status" title="已单独配置">
                           <Check size={12} />
                           已自定义
@@ -585,6 +669,75 @@ export function MultiPingNodeConfigPanel({
                       <button type="button" onClick={clearOverride} className="theme-manage-button is-compact"><RotateCcw size={13} />恢复后台自动</button>
                     </div>
                   )}
+
+                  <section className="border-t border-[var(--hairline)] pt-4" aria-labelledby="ping-history-range-title">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h4 id="ping-history-range-title" className="text-[13px] font-medium text-[var(--text-primary)]">
+                          历史记录范围
+                        </h4>
+                        <p id="ping-history-range-help" className="mt-1 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+                          仅影响当前服务器，探测点配置相互独立。负载图与 Ping 共用这些历史区间；可添加 1–{MAX_NODE_HISTORY_HOURS} 小时（或 1–{MAX_PING_HISTORY_DAYS} 天）的自定义范围，精确到整数小时。
+                          用于详情页历史选项，实际数据取决于服务端保留时间；首页缩略图仍显示最近 1 小时。
+                        </p>
+                      </div>
+                      <button type="button" disabled={!hasSelectedHistoryOverride} onClick={resetHistoryRanges} className="theme-manage-button is-compact">
+                        <RotateCcw size={13} />恢复默认 30 天
+                      </button>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2" aria-label="固定历史范围">
+                      {FIXED_HISTORY_RANGES.map((range) => (
+                        <span key={range.value} title="固定范围，不可删除" className="surface-inset px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)]">
+                          {range.label}（固定）
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2" aria-label="自定义历史范围">
+                      {selectedHistoryHours.filter((hours) => !FIXED_HISTORY_HOURS.has(hours)).map((hours) => (
+                        <span key={hours} className="surface-inset flex items-center gap-2 px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]">
+                          {formatNodeHistoryHours(hours)}
+                          <button type="button" onClick={() => updateHistoryHours(selectedHistoryHours.filter((value) => value !== hours))} aria-label={`删除 ${formatNodeHistoryHours(hours)}历史范围`} className="multi-ping-config-mini-action">
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                      {selectedHistoryHours.filter((hours) => !FIXED_HISTORY_HOURS.has(hours)).length === 0 && (
+                        <p className="text-[12px] text-[var(--text-tertiary)]">仅显示固定范围，默认打开最长的 7 天。</p>
+                      )}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={historyInput}
+                        onChange={(event) => { setHistoryInput(event.target.value); setHistoryError(null); }}
+                        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addHistoryRange(); } }}
+                        placeholder={historyUnit === "days" ? `1–${MAX_PING_HISTORY_DAYS}` : `1–${MAX_NODE_HISTORY_HOURS}`}
+                        aria-label="新增历史范围"
+                        aria-describedby={historyError ? "ping-history-range-error" : "ping-history-range-help"}
+                        aria-invalid={Boolean(historyError)}
+                        className="surface-inset min-w-0 w-32 px-3 py-2 text-[13px] text-[var(--text-primary)] outline-none"
+                      />
+                      <select
+                        value={historyUnit}
+                        onChange={(event) => { setHistoryUnit(event.target.value as "hours" | "days"); setHistoryError(null); }}
+                        aria-label="历史范围单位"
+                        className="surface-inset px-3 py-2 text-[13px] text-[var(--text-primary)] outline-none"
+                      >
+                        <option value="hours">小时</option>
+                        <option value="days">天</option>
+                      </select>
+                      <button type="button" onClick={addHistoryRange} className="theme-manage-button is-compact"><Plus size={13} />添加范围</button>
+                    </div>
+                    {historyError && (
+                      <p id="ping-history-range-error" role="alert" className="mt-2 text-[11px] text-[var(--status-error)]">{historyError}</p>
+                    )}
+                    <p className="mt-3 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+                      {hasSelectedHistoryOverride ? "已自定义。" : "未单独配置，默认显示 30 天。"}
+                      {selectedHistoryHours.length > 0 && `默认打开最长的 ${formatNodeHistoryHours(buildNodeHistoryRanges(selectedHistoryHours).at(-1)?.value ?? 168)}；删除全部自定义范围后仅保留固定选项。`}
+                    </p>
+                  </section>
                 </div>
               </>
             ) : (

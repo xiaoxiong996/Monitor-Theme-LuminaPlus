@@ -120,6 +120,8 @@ export interface ThemeSettings {
   enableHomepageMultiPing?: boolean;
   homepageMultiPingTaskIds?: number[];
   homepageMultiPingNodeTaskIds?: Record<string, number[]>;
+  homepagePingNodeHistoryDays?: Record<string, number[]>;
+  homepageNodeHistoryHours?: Record<string, number[]>;
   fakePingForUnbound?: boolean;
   fakePingLineCount?: "auto" | number;
   enableHomeHeaderAutoHide?: boolean;

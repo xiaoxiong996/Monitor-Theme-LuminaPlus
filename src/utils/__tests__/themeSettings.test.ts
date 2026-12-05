@@ -156,6 +156,100 @@ describe("normalizeThemeSettings", () => {
     expect(normalizeThemeSettings({}).homepageMultiPingNodeTaskIds).toEqual({});
   });
 
+  it("normalizes per-server history days independently of probe overrides", () => {
+    const resolved = normalizeThemeSettings({
+      homepageMultiPingNodeTaskIds: { "node-a": [4, 2, 4] },
+      homepagePingNodeHistoryDays: {
+        " node-a ": [365, 8, 30, 30, 7, 366],
+        "node-b": [],
+        "node-invalid": "30",
+      },
+    } as never);
+
+    expect(resolved.homepagePingNodeHistoryDays).toEqual({ "node-a": [8, 30, 365], "node-b": [] });
+    expect(resolved.homepageMultiPingNodeTaskIds).toEqual({ "node-a": [4, 2] });
+    expect(normalizeThemeSettings({}).homepagePingNodeHistoryDays).toEqual({});
+    expect(DEFAULT_THEME_SETTINGS.homepagePingNodeHistoryDays).toEqual({});
+    expect(
+      normalizeThemeSettings({ homepagePingNodeHistoryDays: [] } as never).homepagePingNodeHistoryDays,
+    ).toEqual({});
+  });
+
+  it("normalizes hourly history settings while preserving explicit empty and special-key entries", () => {
+    const resolved = normalizeThemeSettings({
+      homepageNodeHistoryHours: {
+        " node-a ": [8760, 24, 24, 0, 1.5],
+        "node-b": [],
+        "node-invalid": "24",
+        ["__proto__"]: [1],
+      },
+    } as never);
+    expect(resolved.homepageNodeHistoryHours).toEqual({
+      ["__proto__"]: [1],
+      "node-a": [24, 8760],
+      "node-b": [],
+    });
+    expect(Object.hasOwn(resolved.homepageNodeHistoryHours, "__proto__")).toBe(true);
+    expect(normalizeThemeSettings({}).homepageNodeHistoryHours).toEqual({});
+    expect(DEFAULT_THEME_SETTINGS.homepageNodeHistoryHours).toEqual({});
+  });
+
+  it("keeps hourly and legacy history maps across a JSON settings round trip", () => {
+    const draft = normalizeThemeSettings(JSON.parse(
+      '{"homepagePingNodeHistoryDays":{"node-a":[30],"node-b":[]},"homepageNodeHistoryHours":{"node-a":[1,8760,24,24],"node-b":[],"__proto__":[48]}}',
+    ));
+    const reloaded = normalizeThemeSettings(JSON.parse(JSON.stringify(draft)));
+
+    expect(reloaded.homepagePingNodeHistoryDays).toEqual({ "node-a": [30], "node-b": [] });
+    expect(reloaded.homepageNodeHistoryHours).toEqual({
+      ["__proto__"]: [48],
+      "node-a": [1, 24, 8760],
+      "node-b": [],
+    });
+    expect(Object.hasOwn(reloaded.homepageNodeHistoryHours, "__proto__")).toBe(true);
+    reloaded.homepageNodeHistoryHours["node-a"].push(48);
+    expect(draft.homepageNodeHistoryHours["node-a"]).toEqual([1, 24, 8760]);
+  });
+
+  it("preserves missing and explicit empty history entries across a normalized JSON save and reload", () => {
+    const draft = normalizeThemeSettings({
+      homepageMultiPingNodeTaskIds: { "node-a": [4, 2] },
+      homepagePingNodeHistoryDays: { "node-a": [90, 30, 90], "node-b": [] },
+    });
+    const reloaded = normalizeThemeSettings(JSON.parse(JSON.stringify(draft)));
+
+    expect(reloaded.homepagePingNodeHistoryDays).toEqual({ "node-a": [30, 90], "node-b": [] });
+    expect(Object.hasOwn(reloaded.homepagePingNodeHistoryDays, "node-missing")).toBe(false);
+    expect(reloaded.homepageMultiPingNodeTaskIds).toEqual({ "node-a": [4, 2] });
+
+    // Restoring probe defaults must not reset the independently saved history choices.
+    const clearedProbes = normalizeThemeSettings({ ...reloaded, homepageMultiPingNodeTaskIds: {} });
+    expect(clearedProbes.homepagePingNodeHistoryDays).toEqual(reloaded.homepagePingNodeHistoryDays);
+    expect(clearedProbes.homepageMultiPingNodeTaskIds).toEqual({});
+
+    // Restoring history defaults deletes only that server entry; [] remains an explicit override.
+    const restoredHistory = { ...reloaded.homepagePingNodeHistoryDays };
+    delete restoredHistory["node-a"];
+    const restored = normalizeThemeSettings(
+      JSON.parse(JSON.stringify({ ...reloaded, homepagePingNodeHistoryDays: restoredHistory })),
+    );
+    expect(restored.homepagePingNodeHistoryDays).toEqual({ "node-b": [] });
+    expect(restored.homepageMultiPingNodeTaskIds).toEqual({ "node-a": [4, 2] });
+  });
+
+  it("keeps special history keys and isolates settings from their input and later resolutions", () => {
+    const input = JSON.parse('{"homepagePingNodeHistoryDays":{"__proto__":[90,30],"constructor":[]}}');
+    const resolved = normalizeThemeSettings(input);
+    const reloaded = normalizeThemeSettings(JSON.parse(JSON.stringify(resolved)));
+
+    expect(Object.hasOwn(reloaded.homepagePingNodeHistoryDays, "__proto__")).toBe(true);
+    expect(reloaded.homepagePingNodeHistoryDays["__proto__"]).toEqual([30, 90]);
+    expect(reloaded.homepagePingNodeHistoryDays.constructor).toEqual([]);
+    reloaded.homepagePingNodeHistoryDays["__proto__"].push(365);
+    expect(resolved.homepagePingNodeHistoryDays["__proto__"]).toEqual([30, 90]);
+    expect(input.homepagePingNodeHistoryDays["__proto__"]).toEqual([90, 30]);
+  });
+
   it("defaults home sort to weight ascending and falls back to a field's natural direction", () => {
     const base = normalizeThemeSettings({});
     expect(base.enableHomeSort).toBe(true);

@@ -12,6 +12,7 @@ import type {
   PublicConfig,
 } from "@/types/models";
 import { fetchWithTimeout } from "@/utils/abort";
+import type { HistoryWindow } from "@/utils/historyWindow";
 import type { TrafficMetricSeries } from "@/utils/trafficStats";
 
 const DEFAULT_API_TIMEOUT_MS = 12_000;
@@ -23,7 +24,11 @@ interface ApiCallOptions {
   timeout?: number;
 }
 
-interface LoadRecordsOptions extends ApiCallOptions {
+interface HistoryCallOptions extends ApiCallOptions {
+  window?: HistoryWindow;
+}
+
+interface LoadRecordsOptions extends HistoryCallOptions {
   skipMetricQuery?: boolean;
 }
 
@@ -352,11 +357,12 @@ async function requestHistory(
   uuid: string,
   hours: number,
   series: "metrics" | "ping",
+  points: number,
   options?: ApiCallOptions,
 ): Promise<MonitorHistory> {
   const params = new URLSearchParams({
     hours: String(Math.max(1, Math.ceil(hours))),
-    points: "720",
+    points: String(points),
     series,
   });
   for (let attempt = 0; ; attempt += 1) {
@@ -415,18 +421,23 @@ function getHistory(
   uuid: string,
   hours: number,
   series: "metrics" | "ping",
-  options?: ApiCallOptions,
+  options?: HistoryCallOptions,
 ): Promise<MonitorHistory> {
   const signal = options?.signal;
   if (signal?.aborted) {
     return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
   }
-  const key = `${uuid}\u0000${Math.max(1, Math.ceil(hours))}\u0000${series}\u0000${options?.timeout ?? DEFAULT_API_TIMEOUT_MS}`;
+  // The hub only accepts a lookback from its current time, not an absolute end.
+  // Fetch back to the selected start, then trim the response locally.
+  const requestHours = historyRequestHours(hours, options?.window);
+  const points = options?.window ? 1440 : 720;
+  const key = [uuid, requestHours, points, series, options?.timeout ?? DEFAULT_API_TIMEOUT_MS,
+    options?.window?.startMs ?? "", options?.window?.endMs ?? ""].join("\u0000");
   let shared = historyRequests.get(key);
   if (!shared) {
     const controller = new AbortController();
     shared = {
-      promise: requestHistory(uuid, hours, series, { ...options, signal: controller.signal }),
+      promise: requestHistory(uuid, requestHours, series, points, { ...options, signal: controller.signal }),
       controller,
       consumers: 0,
       settled: false,
@@ -468,7 +479,20 @@ function getHistory(
   });
 }
 
-function range(hours: number) {
+function historyRequestHours(hours: number, window?: HistoryWindow) {
+  if (!window) return Math.max(1, Math.ceil(hours));
+  if (!Number.isFinite(window.startMs) || !Number.isFinite(window.endMs) || window.endMs <= window.startMs) {
+    throw new RangeError("Invalid history window");
+  }
+  return Math.max(1, Math.ceil((Date.now() - window.startMs) / 3_600_000));
+}
+
+function inHistoryWindow(ts: number, window?: HistoryWindow) {
+  return !window || (ts * 1_000 >= window.startMs && ts * 1_000 < window.endMs);
+}
+
+function range(hours: number, window?: HistoryWindow) {
+  if (window) return { rangeStartMs: window.startMs, rangeEndMs: window.endMs };
   const end = Date.now();
   return { rangeStartMs: end - Math.max(1, hours) * 3_600_000, rangeEndMs: end };
 }
@@ -575,7 +599,8 @@ export async function getLoadRecords(
   options?: LoadRecordsOptions,
 ): Promise<LoadRecordsResponse> {
   const payload = await getHistory(uuid, hours, "metrics", options);
-  const points = payload.metrics ?? [];
+  const allPoints = payload.metrics ?? [];
+  const points = allPoints.filter((point) => inHistoryWindow(point.ts, options?.window));
   const has = (key: keyof MonitorMetricPoint) => points.some((point) => typeof point[key] === "number");
   const capabilities = {
     swap: has("swap_used"),
@@ -609,8 +634,8 @@ export async function getLoadRecords(
   return {
     count: records.length,
     records,
-    ...range(hours),
-    intervalSeconds: historyStep(payload) ?? inferIntervalSeconds(points.map((point) => point.ts)),
+    ...range(hours, options?.window),
+    intervalSeconds: historyStep(payload) ?? inferIntervalSeconds(allPoints.map((point) => point.ts)),
   };
 }
 
@@ -695,8 +720,14 @@ export async function getTodayTrafficMetrics(
   };
 }
 
-export function normalizePingHistory(uuid: string, hours: number, payload: MonitorHistory): PingRecordsResponse {
-  const records: PingRecord[] = (payload.ping ?? []).map((point) => ({
+export function normalizePingHistory(
+  uuid: string,
+  hours: number,
+  payload: MonitorHistory,
+  window?: HistoryWindow,
+): PingRecordsResponse {
+  const points = payload.ping ?? [];
+  const records: PingRecord[] = points.filter((point) => inHistoryWindow(point.ts, window)).map((point) => ({
     task_id: point.task_id,
     time: point.ts,
     value: point.latency == null ? -1 : point.latency,
@@ -706,15 +737,17 @@ export function normalizePingHistory(uuid: string, hours: number, payload: Monit
   }));
   // monitor 只把有丢包的探测放进 loss 里,缺席即 0%;逐桶 loss 是桶内百分比,分母已经丢了,
   // 平均它们会得到错误的窗口丢包率(见 monitor-theme-default 的接口说明)。
-  const windowLoss: Record<number, number> = {};
-  for (const [rawTaskId, value] of Object.entries(payload.loss ?? {})) {
+  // payload.loss covers the whole requested lookback. It cannot describe a
+  // locally selected subrange, and per-bucket percentages have no sample weights.
+  const windowLoss: Record<number, number> | undefined = window ? undefined : {};
+  for (const [rawTaskId, value] of Object.entries(window ? {} : payload.loss ?? {})) {
     const parsedTaskId = Number(rawTaskId);
     if (
       Number.isSafeInteger(parsedTaskId) &&
       typeof value === "number" &&
       Number.isFinite(value)
     ) {
-      windowLoss[parsedTaskId] = Math.min(100, Math.max(0, value));
+      windowLoss![parsedTaskId] = Math.min(100, Math.max(0, value));
     }
   }
   // probes 是当前后台分配的任务；历史记录可能仍含已撤销分配的旧任务。
@@ -723,19 +756,19 @@ export function normalizePingHistory(uuid: string, hours: number, payload: Monit
     (payload.probes != null ? Object.keys(payload.probes).map(Number) : records.map((record) => record.task_id))
       .filter((id) => Number.isSafeInteger(id) && id > 0),
   );
-  const interval = inferIntervalSeconds((payload.ping ?? []).map((point) => point.ts));
+  const interval = historyStep(payload) ?? inferIntervalSeconds(points.map((point) => point.ts));
   const tasks = orderTaskIds(ids, records)
     .map((id) => ({
       ...taskFromProbe(id, payload.probes?.[String(id)] ?? "", [uuid]),
       interval: interval ?? 60,
-      loss: windowLoss[id] ?? 0,
+      loss: windowLoss?.[id] ?? 0,
     }));
   return {
     count: records.length,
     records,
     tasks,
     windowLoss,
-    ...range(hours),
+    ...range(hours, window),
     intervalSeconds: interval,
   };
 }
@@ -777,9 +810,9 @@ function mergeTaskOrder(target: number[], next: number[]) {
 export async function getPingRecords(
   uuid: string,
   hours = 6,
-  options?: ApiCallOptions,
+  options?: HistoryCallOptions,
 ): Promise<PingRecordsResponse> {
-  return normalizePingHistory(uuid, hours, await getHistory(uuid, hours, "ping", options));
+  return normalizePingHistory(uuid, hours, await getHistory(uuid, hours, "ping", options), options?.window);
 }
 
 export async function getAdminPingTasks(options?: ApiCallOptions): Promise<PingTask[]> {

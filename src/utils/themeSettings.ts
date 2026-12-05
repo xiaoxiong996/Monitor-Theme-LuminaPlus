@@ -34,6 +34,13 @@ import {
   type HomepagePingTaskBindings,
 } from "@/utils/pingTasks";
 
+import {
+  normalizeHomepagePingNodeHistoryDays,
+  normalizeHomepageNodeHistoryHours,
+  type HomepageNodeHistoryHours,
+  type HomepagePingNodeHistoryDays,
+} from "@/utils/pingHistoryRanges";
+
 export type Appearance = "system" | "light" | "dark";
 export type NodeViewMode = "large" | "compact" | "mini" | "list";
 export type BackgroundMediaType = "image" | "video";
@@ -67,6 +74,8 @@ export interface ResolvedThemeSettings {
   enableHomepageMultiPing: boolean;
   homepageMultiPingTaskIds: number[];
   homepageMultiPingNodeTaskIds: HomepageMultiPingNodeTaskIds;
+  homepagePingNodeHistoryDays: HomepagePingNodeHistoryDays;
+  homepageNodeHistoryHours: HomepageNodeHistoryHours;
   fakePingForUnbound: boolean;
   fakePingLineCount: "auto" | number;
   enableHomeHeaderAutoHide: boolean;
@@ -124,6 +133,8 @@ export const DEFAULT_THEME_SETTINGS: ResolvedThemeSettings = {
   enableHomepageMultiPing: false,
   homepageMultiPingTaskIds: [],
   homepageMultiPingNodeTaskIds: {},
+  homepagePingNodeHistoryDays: {},
+  homepageNodeHistoryHours: {},
   fakePingForUnbound: false,
   fakePingLineCount: "auto",
   enableHomeHeaderAutoHide: false,
@@ -295,6 +306,12 @@ export function normalizeThemeSettings(
     homepageMultiPingTaskIds,
     homepageMultiPingNodeTaskIds: normalizeHomepageMultiPingNodeTaskIds(
       settings?.homepageMultiPingNodeTaskIds,
+    ),
+    homepagePingNodeHistoryDays: normalizeHomepagePingNodeHistoryDays(
+      settings?.homepagePingNodeHistoryDays,
+    ),
+    homepageNodeHistoryHours: normalizeHomepageNodeHistoryHours(
+      settings?.homepageNodeHistoryHours,
     ),
     // 默认关闭(需手动开启):给访客展示的是模拟数据,必须由站长显式决定。
     fakePingForUnbound: settings?.fakePingForUnbound === true,

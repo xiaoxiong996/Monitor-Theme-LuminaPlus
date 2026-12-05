@@ -5,16 +5,17 @@ import "uplot/dist/uPlot.min.css";
 import { InstanceDetails } from "@/components/instance/InstanceDetails";
 import { PingChart } from "@/components/instance/PingChart";
 import { LoadChart } from "@/components/instance/LoadChart";
+import { HistoryWindowPicker } from "@/components/instance/HistoryWindowPicker";
+import type { HistoryWindow } from "@/utils/historyWindow";
 import { Spinner } from "@/components/ui/Spinner";
 import {
   buildLoadTimeRangeOptions,
   buildPingTimeRangeOptions,
 } from "@/components/instance/chartShared";
-import { usePublicConfig } from "@/hooks/usePublicConfig";
 import { useNodeMeta, useNodeStoreStatus } from "@/hooks/useNode";
 import { useThemeSettings } from "@/hooks/useThemeSettings";
+import { resolveNodeHistoryHours } from "@/utils/pingHistoryRanges";
 
-const DEFAULT_PING_HOURS = 30 * 24;
 type TimeRangeOption = ReturnType<typeof buildLoadTimeRangeOptions>[number];
 
 function RangeSelector({
@@ -45,28 +46,51 @@ function RangeSelector({
 
 export function Instance() {
   const { uuid } = useParams<{ uuid: string }>();
-  const { data: config } = usePublicConfig();
   const themeSettings = useThemeSettings();
   const meta = useNodeMeta(uuid ?? "");
   const storeStatus = useNodeStoreStatus(Boolean(uuid));
   const [chartType, setChartType] = useState<"load" | "ping">("load");
-  const [loadHours, setLoadHours] = useState(0);
-  const [pingHours, setPingHours] = useState(DEFAULT_PING_HOURS);
+  const [historySelection, setHistorySelection] = useState<{
+    uuid: string;
+    rangeKey: string;
+    hours: number;
+  } | null>(null);
+  const [calendarSelection, setCalendarSelection] = useState<{ uuid: string; window: HistoryWindow } | null>(null);
+  const historyWindow = calendarSelection?.uuid === uuid ? calendarSelection?.window : undefined;
   const chartControlsRef = useRef<HTMLDivElement | null>(null);
 
-  const metricRetentionHours =
-    config?.metric_retention_days && config.metric_retention_days > 0
-      ? config.metric_retention_days * 24
-      : null;
-
+  const customHistoryHours = useMemo(
+    () => resolveNodeHistoryHours(
+      themeSettings.homepageNodeHistoryHours,
+      themeSettings.homepagePingNodeHistoryDays,
+      uuid ?? "",
+    ),
+    [themeSettings.homepageNodeHistoryHours, themeSettings.homepagePingNodeHistoryDays, uuid],
+  );
   const loadRanges = useMemo(
-    () => buildLoadTimeRangeOptions(metricRetentionHours ?? config?.record_preserve_time),
-    [config?.record_preserve_time, metricRetentionHours],
+    () => buildLoadTimeRangeOptions(undefined, customHistoryHours),
+    [customHistoryHours],
   );
   const pingRanges = useMemo(
-    () => buildPingTimeRangeOptions(metricRetentionHours ?? config?.ping_record_preserve_time),
-    [config?.ping_record_preserve_time, metricRetentionHours],
+    () => buildPingTimeRangeOptions(undefined, customHistoryHours),
+    [customHistoryHours],
   );
+  const historyRangeKey = pingRanges.map((range) => range.value).join(",");
+  // 小时范围与手选在两种图表间共享；换节点或异步配置变化时直接使用该节点最长档。
+  const matchingSelection =
+    historySelection !== null &&
+    historySelection.uuid === uuid &&
+    historySelection.rangeKey === historyRangeKey &&
+    (historySelection.hours === 0 || pingRanges.some((range) => range.value === historySelection.hours))
+      ? historySelection
+      : null;
+  const windowHours = historyWindow
+    ? Math.max(1, Math.ceil((historyWindow.endMs - historyWindow.startMs) / 3_600_000))
+    : null;
+  const pingHours = windowHours ?? (matchingSelection && matchingSelection.hours > 0
+    ? matchingSelection.hours
+    : pingRanges[pingRanges.length - 1].value);
+  const loadHours = windowHours ?? matchingSelection?.hours ?? pingHours;
   const showPingChart = themeSettings.isReady && themeSettings.showPingChart;
 
   const alignCharts = useCallback(() => {
@@ -81,20 +105,17 @@ export function Instance() {
   }, []);
 
   useEffect(() => {
-    if (!loadRanges.some((range) => range.value === loadHours)) {
-      setLoadHours(loadRanges[0]?.value ?? 0);
-    }
-  }, [loadHours, loadRanges]);
+    setCalendarSelection((selection) => selection?.uuid === uuid ? selection : null);
+  }, [uuid]);
 
   useEffect(() => {
-    if (!pingRanges.some((range) => range.value === pingHours)) {
-      setPingHours(
-        pingRanges.find((range) => range.value === DEFAULT_PING_HOURS)?.value ??
-          pingRanges[0]?.value ??
-          DEFAULT_PING_HOURS,
-      );
-    }
-  }, [pingHours, pingRanges]);
+    // 离开节点或范围配置变化后清除手选，返回该节点时也从最长档开始。
+    setHistorySelection((selection) =>
+      selection && (selection.uuid !== uuid || selection.rangeKey !== historyRangeKey)
+        ? null
+        : selection,
+    );
+  }, [historyRangeKey, uuid]);
 
   useEffect(() => {
     if (!showPingChart && chartType === "ping") {
@@ -160,7 +181,11 @@ export function Instance() {
               data-active={chartType === "ping" ? "true" : "false"}
               aria-pressed={chartType === "ping"}
               onClick={() => {
-                startTransition(() => setChartType("ping"));
+                startTransition(() => {
+                  setChartType("ping");
+                  // 实时仅用于负载；切到 Ping 时两图回到当前服务器最长历史档。
+                  setHistorySelection((selection) => selection?.hours === 0 ? null : selection);
+                });
               }}
             >
               Ping
@@ -170,25 +195,41 @@ export function Instance() {
         {chartType === "load" && (
           <RangeSelector
             ranges={loadRanges}
-            value={loadHours}
-            onChange={(value) => startTransition(() => setLoadHours(value))}
+            value={historyWindow ? -1 : loadHours}
+            onChange={(value) => startTransition(() => {
+              setCalendarSelection(null);
+              setHistorySelection({ uuid, rangeKey: historyRangeKey, hours: value });
+            })}
           />
         )}
         {chartType === "ping" && showPingChart && (
           <RangeSelector
             ranges={pingRanges}
-            value={pingHours}
-            onChange={(value) => startTransition(() => setPingHours(value))}
+            value={historyWindow ? -1 : pingHours}
+            onChange={(value) => startTransition(() => {
+              setCalendarSelection(null);
+              setHistorySelection({ uuid, rangeKey: historyRangeKey, hours: value });
+            })}
           />
         )}
       </div>
+      <HistoryWindowPicker
+        key={uuid}
+        value={historyWindow}
+        disabled={!themeSettings.isReady}
+        onApply={(window) => startTransition(() => {
+          setHistorySelection(null);
+          setCalendarSelection({ uuid, window });
+        })}
+        onClear={() => startTransition(() => setCalendarSelection(null))}
+      />
       <div className="instance-chart-stage">
         <div
           className="instance-chart-view"
           hidden={chartType !== "load"}
           aria-hidden={chartType !== "load"}
         >
-          <LoadChart uuid={uuid} hours={loadHours} active={chartType === "load"} />
+          <LoadChart uuid={uuid} hours={loadHours} window={historyWindow} active={themeSettings.isReady && chartType === "load"} />
         </div>
         <div
           className="instance-chart-view"
@@ -199,6 +240,7 @@ export function Instance() {
             <PingChart
               uuid={uuid}
               hours={pingHours}
+              window={historyWindow}
               active={chartType === "ping"}
             />
           ) : null}

@@ -2182,6 +2182,117 @@ body::after {
   color: var(--text-primary);
 }
 
+/* Keep native date/hour controls aligned with the selected theme, not the OS. */
+.history-window-picker {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-a);
+  color: var(--text-primary);
+  color-scheme: light;
+}
+
+:root[data-appearance="dark"] .history-window-picker {
+  color-scheme: dark;
+}
+
+.history-window-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+
+.history-window-summary::-webkit-details-marker {
+  display: none;
+}
+
+.history-window-summary:hover {
+  background: var(--hover-bg-a);
+}
+
+.history-window-summary-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.history-window-selection {
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.history-window-summary-action {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.history-window-picker:not([open]) > .history-window-body,
+.history-window-picker:not([open]) .history-window-collapse,
+.history-window-picker[open] .history-window-expand {
+  display: none;
+}
+
+.history-window-picker[open] .history-window-chevron {
+  transform: rotate(180deg);
+}
+
+.history-window-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.history-window-input {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-family: inherit;
+}
+
+.history-window-input option {
+  background: var(--surface-elev);
+  color: var(--text-primary);
+}
+
+.history-window-picker .instance-toggle-button {
+  min-height: 36px;
+  border: 1px solid var(--border);
+  background: var(--surface-sunken);
+}
+
+.history-window-picker .instance-toggle-button:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.history-window-summary:focus-visible,
+.history-window-input:focus-visible,
+.history-window-picker button:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 2px;
+}
+
+.history-window-picker :disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .instance-chart-meta {
   display: flex;
   min-width: 0;

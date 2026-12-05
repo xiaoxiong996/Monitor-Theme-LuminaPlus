@@ -32,6 +32,7 @@ import {
 } from "./chartData";
 import { formatBytes, formatTrafficRateLabel } from "@/utils/format";
 import { historyChartRangeSeconds, historyCoverageLabel } from "@/utils/historyRange";
+import { formatHistoryWindow, historyWindowSamplingLabel, type HistoryWindow } from "@/utils/historyWindow";
 import { resolveLoadRecordTotals } from "@/utils/loadMetrics";
 import { usePreferences } from "@/hooks/usePreferences";
 import type { LoadRecord, NodeMetrics } from "@/types/models";
@@ -380,10 +381,12 @@ const ChartCard = memo(function ChartCard({
 export function LoadChart({
   uuid,
   hours,
+  window: historyWindow,
   active = true,
 }: {
   uuid: string;
   hours: number;
+  window?: HistoryWindow;
   active?: boolean;
 }) {
   const queryHours = hours === 0 ? 1 : hours;
@@ -391,8 +394,9 @@ export function LoadChart({
     uuid,
     queryHours,
     active,
+    historyWindow,
   );
-  const isRealtime = hours === 0;
+  const isRealtime = hours === 0 && !historyWindow;
   const node = useNodeMetrics(uuid, isRealtime && active);
   const meta = useNodeMeta(uuid);
   const { resolvedAppearance } = usePreferences();
@@ -469,7 +473,10 @@ export function LoadChart({
     return historyPoints;
   }, [historyPoints, isRealtime, realtimePoints]);
 
-  const rangeSummary = formatRangeSummary(hours);
+  const rangeSummary = historyWindow ? "指定时段" : formatRangeSummary(hours);
+  const windowDescription = historyWindow
+    ? `${formatHistoryWindow(historyWindow)} · ${historyWindowSamplingLabel(data?.intervalSeconds)}`
+    : undefined;
   // API 各回退路径不保证返回顺序,最新值必须取自按时间排好序的 historyRecords。
   const latestHistoryRecord = historyRecords[historyRecords.length - 1]?.record;
   const latestHistoryTotals = latestHistoryRecord
@@ -523,8 +530,8 @@ export function LoadChart({
 
   if (!points.length) {
     return (
-      <InstancePanel title="负载图表">
-        <div className="instance-empty">暂无负载历史数据</div>
+      <InstancePanel title="负载图表" description={windowDescription}>
+        <div className="instance-empty">{historyWindow ? "所选时段没有可用负载采样点，请调整日期或小时。" : "暂无负载历史数据"}</div>
       </InstancePanel>
     );
   }
@@ -532,6 +539,7 @@ export function LoadChart({
   return (
     <InstancePanel
       title="负载图表"
+      description={windowDescription}
       aside={
         <div className="instance-chart-headmeta">
           <div className="instance-chart-meta" aria-label="图表数据范围">

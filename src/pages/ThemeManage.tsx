@@ -80,6 +80,12 @@ import {
   type HomepagePingTaskBindings,
 } from "@/utils/pingTasks";
 import {
+  normalizeHomepagePingNodeHistoryDays,
+  normalizeHomepageNodeHistoryHours,
+  type HomepageNodeHistoryHours,
+  type HomepagePingNodeHistoryDays,
+} from "@/utils/pingHistoryRanges";
+import {
   assignHomepagePingClients,
   getInvalidHomepageMultiPingOverrides,
   pruneHomepagePingBindings,
@@ -226,6 +232,8 @@ function pickManagedThemeSettings(settings: ResolvedThemeSettings) {
     enableHomepageMultiPing: settings.enableHomepageMultiPing,
     homepageMultiPingTaskIds: settings.homepageMultiPingTaskIds,
     homepageMultiPingNodeTaskIds: settings.homepageMultiPingNodeTaskIds,
+    homepagePingNodeHistoryDays: settings.homepagePingNodeHistoryDays,
+    homepageNodeHistoryHours: settings.homepageNodeHistoryHours,
     fakePingForUnbound: settings.fakePingForUnbound,
     fakePingLineCount: settings.fakePingLineCount,
     enableHomeHeaderAutoHide: settings.enableHomeHeaderAutoHide,
@@ -662,24 +670,32 @@ const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
   tasks,
   globalTaskIds,
   nodeTaskIds,
+  nodeHistoryDays,
+  nodeHistoryHours,
   configuredNodeCount,
   disabled,
   saving,
   saveDisabled,
   saveError,
   onChange,
+  onHistoryDaysChange,
+  onHistoryHoursChange,
   onSave,
 }: {
   clients: AdminClient[];
   tasks: PingTask[];
   globalTaskIds: number[];
   nodeTaskIds: HomepageMultiPingNodeTaskIds;
+  nodeHistoryDays: HomepagePingNodeHistoryDays;
+  nodeHistoryHours: HomepageNodeHistoryHours;
   configuredNodeCount: number;
   disabled: boolean;
   saving: boolean;
   saveDisabled: boolean;
   saveError: string | null;
   onChange: (next: HomepageMultiPingNodeTaskIds) => void;
+  onHistoryDaysChange: (next: HomepagePingNodeHistoryDays) => void;
+  onHistoryHoursChange: (next: HomepageNodeHistoryHours) => void;
   onSave: () => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
@@ -691,10 +707,10 @@ const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary)]">
             <SlidersHorizontal size={14} />
-            按服务器自定义显示
+            按服务器配置探测点与历史范围
           </div>
           <p className="mt-1 text-[11px] text-[var(--text-tertiary)]">
-            已单独配置 {configuredNodeCount} / {clients.length} 台服务器
+            已单独配置 {configuredNodeCount} / {clients.length} 台服务器；负载与 Ping 同步历史区间，精确到小时。关闭多线路也可配置。
           </p>
         </div>
         <button
@@ -704,7 +720,7 @@ const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
           className="theme-manage-button is-compact"
         >
           <SlidersHorizontal size={13} />
-          配置服务器探测点
+          配置探测点与历史范围
         </button>
       </div>
 
@@ -715,10 +731,14 @@ const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
           tasks={tasks}
           globalTaskIds={globalTaskIds}
           nodeTaskIds={nodeTaskIds}
+          nodeHistoryDays={nodeHistoryDays}
+          nodeHistoryHours={nodeHistoryHours}
           saving={saving}
           saveDisabled={saveDisabled}
           saveError={saveError}
           onChange={onChange}
+          onHistoryDaysChange={onHistoryDaysChange}
+          onHistoryHoursChange={onHistoryHoursChange}
           onClose={close}
           onSave={onSave}
         />
@@ -806,6 +826,32 @@ export function ThemeManage() {
         JSON.stringify(prev.homepageMultiPingNodeTaskIds) === JSON.stringify(normalized)
           ? prev
           : { ...prev, homepageMultiPingNodeTaskIds: normalized },
+      );
+    },
+    [],
+  );
+
+  const patchNodePingHistoryDays = useCallback(
+    (next: HomepagePingNodeHistoryDays) => {
+      editVersionRef.current += 1;
+      const normalized = normalizeHomepagePingNodeHistoryDays(next);
+      setDraft((prev) =>
+        JSON.stringify(prev.homepagePingNodeHistoryDays) === JSON.stringify(normalized)
+          ? prev
+          : { ...prev, homepagePingNodeHistoryDays: normalized },
+      );
+    },
+    [],
+  );
+
+  const patchNodeHistoryHours = useCallback(
+    (next: HomepageNodeHistoryHours) => {
+      editVersionRef.current += 1;
+      const normalized = normalizeHomepageNodeHistoryHours(next);
+      setDraft((prev) =>
+        JSON.stringify(prev.homepageNodeHistoryHours) === JSON.stringify(normalized)
+          ? prev
+          : { ...prev, homepageNodeHistoryHours: normalized },
       );
     },
     [],
@@ -1054,6 +1100,12 @@ export function ThemeManage() {
       homepageMultiPingNodeTaskIds: normalizeHomepageMultiPingNodeTaskIds(
         rest.homepageMultiPingNodeTaskIds,
       ),
+      homepagePingNodeHistoryDays: normalizeHomepagePingNodeHistoryDays(
+        rest.homepagePingNodeHistoryDays,
+      ),
+      homepageNodeHistoryHours: normalizeHomepageNodeHistoryHours(
+        rest.homepageNodeHistoryHours,
+      ),
       homeGroupOrder: normalizeHomeGroupOrder(rest.homeGroupOrder),
       trafficRatingLabels: ratingLabels.traffic,
       bandwidthRatingLabels: ratingLabels.bandwidth,
@@ -1123,9 +1175,12 @@ export function ThemeManage() {
   );
   const multiPingConfiguredNodeCount = useMemo(
     () =>
-      sortedClients.filter((client) => draft.homepageMultiPingNodeTaskIds[client.uuid])
-        .length,
-    [draft.homepageMultiPingNodeTaskIds, sortedClients],
+      sortedClients.filter((client) =>
+        Object.prototype.hasOwnProperty.call(draft.homepageMultiPingNodeTaskIds, client.uuid) ||
+        Object.prototype.hasOwnProperty.call(draft.homepagePingNodeHistoryDays, client.uuid) ||
+        Object.prototype.hasOwnProperty.call(draft.homepageNodeHistoryHours, client.uuid),
+      ).length,
+    [draft.homepageMultiPingNodeTaskIds, draft.homepagePingNodeHistoryDays, draft.homepageNodeHistoryHours, sortedClients],
   );
   const invalidMultiPingOverrideCount = useMemo(
     () => getInvalidHomepageMultiPingOverrides(
@@ -2282,26 +2337,29 @@ export function ThemeManage() {
                     重新分配任务，或在下方更新该服务器的显示线路。
                   </div>
                 )}
-
-                <MultiPingNodeConfigControl
-                  clients={sortedClients}
-                  tasks={sortedTasks}
-                  globalTaskIds={draft.homepageMultiPingTaskIds}
-                  nodeTaskIds={draft.homepageMultiPingNodeTaskIds}
-                  configuredNodeCount={multiPingConfiguredNodeCount}
-                  disabled={clientsLoading || tasksLoading}
-                  saving={saving}
-                  saveError={error}
-                  saveDisabled={
-                    !isDirty ||
-                    draftCostRateApiUrlInvalid ||
-                    videoInputInvalid
-                  }
-                  onChange={patchNodeMultiPingTaskIds}
-                  onSave={handleSave}
-                />
               </div>
             )}
+            <MultiPingNodeConfigControl
+              clients={sortedClients}
+              tasks={sortedTasks}
+              globalTaskIds={draft.homepageMultiPingTaskIds}
+              nodeTaskIds={draft.homepageMultiPingNodeTaskIds}
+              nodeHistoryDays={draft.homepagePingNodeHistoryDays}
+              nodeHistoryHours={draft.homepageNodeHistoryHours}
+              configuredNodeCount={multiPingConfiguredNodeCount}
+              disabled={clientsLoading || tasksLoading}
+              saving={saving}
+              saveError={error}
+              saveDisabled={
+                !isDirty ||
+                draftCostRateApiUrlInvalid ||
+                videoInputInvalid
+              }
+              onChange={patchNodeMultiPingTaskIds}
+              onHistoryDaysChange={patchNodePingHistoryDays}
+              onHistoryHoursChange={patchNodeHistoryHours}
+              onSave={handleSave}
+            />
           </div>
 
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)]">

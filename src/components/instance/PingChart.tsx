@@ -21,6 +21,7 @@ import {
 } from "./chartData";
 import { latencyHeatColor, lossHeatColor } from "@/utils/metricTone";
 import { historyChartRangeSeconds, historyCoverageLabel } from "@/utils/historyRange";
+import { formatHistoryWindow, historyWindowSamplingLabel, type HistoryWindow } from "@/utils/historyWindow";
 import {
   resolvePingChartInterval,
   resolvePingSampleCounts,
@@ -103,10 +104,12 @@ const SMOOTH_WINDOW_POINTS_PEAK = 13;
 export function PingChart({
   uuid,
   hours,
+  window: historyWindow,
   active = true,
 }: {
   uuid: string;
   hours: number;
+  window?: HistoryWindow;
   active?: boolean;
 }) {
   const {
@@ -115,7 +118,10 @@ export function PingChart({
     isFetching,
     isLoading,
     refetch: refetchRecords,
-  } = usePingRecords(uuid, hours, active);
+  } = usePingRecords(uuid, hours, active, historyWindow);
+  const windowDescription = historyWindow
+    ? `${formatHistoryWindow(historyWindow)} · ${historyWindowSamplingLabel(data?.intervalSeconds)}`
+    : undefined;
   // stats 随 records 同一次请求返回(getPingRecords includeStats),不再单独发起查询。
   const pingStats = data?.stats ?? EMPTY_PING_STATS;
   // monitor 的窗口丢包率(任务 id → 百分比):逐桶 loss 不能平均,窗口值只能用它。
@@ -326,7 +332,8 @@ export function PingChart({
       // monitor 只给窗口丢包率(逐桶 loss 的分母已经丢了,平均它们会低估丢包),所以它在
       // 本地统计之前。
       const windowLoss = windowLossByTask.get(task.id);
-      const loss =
+      // 绝对时段由回溯结果筛选而来，不能把整段回溯的窗口丢包率或桶均值冒充精确累计值。
+      const loss = historyWindow ? null :
         server?.loss ?? windowLoss ?? (total > 0 ? fallback?.loss ?? 0 : task.loss);
       return {
         ...task,
@@ -343,7 +350,7 @@ export function PingChart({
         color: taskColors.get(task.id) ?? colorForSeries(index, tasks.length),
       };
     });
-  }, [pingStats, sortedRecords, taskColors, tasks, uuid, windowLossByTask]);
+  }, [historyWindow, pingStats, sortedRecords, taskColors, tasks, uuid, windowLossByTask]);
 
   const refetchAll = () => {
     void refetchRecords();
@@ -387,14 +394,17 @@ export function PingChart({
 
   if (!data?.records.length) {
     return (
-      <InstancePanel title="Ping 图表">
-        <div className="instance-empty">暂无延迟记录</div>
+      <InstancePanel title="Ping 图表" description={windowDescription}>
+        <div className="instance-empty">{historyWindow ? "所选时段没有可用延迟或丢包采样点，请调整日期或小时。" : "暂无延迟记录"}</div>
       </InstancePanel>
     );
   }
 
   return (
-    <InstancePanel title="Ping 图表" description={coverageLabel ?? undefined}>
+    <InstancePanel title="Ping 图表" description={windowDescription ?? coverageLabel ?? undefined}>
+      {historyWindow && <p className="mb-3 text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+        延迟统计来自返回的采样点；丢包图保留服务端逐点数值，不提供所选时段的精确累计丢包率。
+      </p>}
       <div className="instance-ping-toolbar">
         <SwitchToggle
           label="削峰平滑"
@@ -438,7 +448,7 @@ export function PingChart({
               style={{ borderColor: visible ? task.color : "var(--border-subtle)" }}
               title={[
                 taskLabels.get(task.id) ?? `任务 #${task.id}`,
-                `当前 ${task.latest != null ? `${task.latest.toFixed(1)} ms` : "—"} | 均值 ${task.avg != null ? `${task.avg.toFixed(1)} ms` : "—"} | 丢包 ${task.loss.toFixed(1)}%`,
+                `当前 ${task.latest != null ? `${task.latest.toFixed(1)} ms` : "—"} | 均值 ${task.avg != null ? `${task.avg.toFixed(1)} ms` : "—"} | 丢包 ${task.loss != null ? `${task.loss.toFixed(1)}%` : "—"}`,
                 `p99 ${task.p99 != null ? `${task.p99.toFixed(0)} ms` : "—"} | 抖动 ${task.volatility != null ? task.volatility.toFixed(2) : "—"}`,
                 `min ${task.min != null ? `${task.min.toFixed(0)} ms` : "—"} | max ${task.max != null ? `${task.max.toFixed(0)} ms` : "—"} | 样本 ${task.total ?? 0} | 间隔 ${task.interval}s`,
               ].join("\n")}
@@ -458,9 +468,9 @@ export function PingChart({
               </span>
               <span
                 className="instance-ping-task-loss"
-                style={{ color: lossHeatColor(task.loss) }}
+                style={{ color: task.loss != null ? lossHeatColor(task.loss) : "var(--text-tertiary)" }}
               >
-                {task.loss.toFixed(1)}%
+                {task.loss != null ? `${task.loss.toFixed(1)}%` : "—"}
               </span>
             </button>
           );
@@ -473,7 +483,7 @@ export function PingChart({
             <section className="instance-ping-chart" aria-label="延迟">
               <h3 className="instance-ping-chart-title">延迟</h3>
               <PingHistoryPlot
-                key={`${uuid}-${hours}-latency`}
+                key={`${uuid}-${hours}-${historyWindow?.startMs ?? "relative"}-${historyWindow?.endMs ?? ""}-latency`}
                 data={latencyChart}
                 metric="latency"
                 series={chartSeries}
@@ -489,7 +499,7 @@ export function PingChart({
             <section className="instance-ping-chart" aria-label="丢包率">
               <h3 className="instance-ping-chart-title">丢包率</h3>
               <PingHistoryPlot
-                key={`${uuid}-${hours}-loss`}
+                key={`${uuid}-${hours}-${historyWindow?.startMs ?? "relative"}-${historyWindow?.endMs ?? ""}-loss`}
                 data={lossChart}
                 metric="loss"
                 series={chartSeries}
