@@ -2,6 +2,31 @@ import type { PingRecord } from "@/types/models";
 import { resolvePingRecordLossPercent, resolvePingSampleCounts } from "@/utils/pingMetrics";
 import type { TimedMetricPoint } from "./chartData";
 
+/** Keep a requested window while uPlot is initializing; preserve valid drag-zoom ranges. */
+export function resolvePingPlotTimeRange(
+  requestedRange: [number, number],
+  min: number | null | undefined,
+  max: number | null | undefined,
+): [number, number] {
+  return min == null || max == null ? requestedRange : [min, max];
+}
+
+/** Share time slots without turning one metric's gaps into the other's losses. */
+export function alignPingChartTimelines(
+  latencyPoints: TimedMetricPoint[],
+  lossPoints: TimedMetricPoint[],
+) {
+  const latencyByTime = new Map(latencyPoints.map((point) => [point.time, point]));
+  const lossByTime = new Map(lossPoints.map((point) => [point.time, point]));
+  const times = [...new Set([...latencyByTime.keys(), ...lossByTime.keys()])]
+    .sort((left, right) => left - right);
+  return {
+    times,
+    latencyPoints: times.map((time) => latencyByTime.get(time) ?? { time }),
+    lossPoints: times.map((time) => lossByTime.get(time) ?? { time }),
+  };
+}
+
 /** 输入按时间升序排列；邻近采样共享时间锚点，丢包率按原始样本数合并。 */
 export function alignPingChartRecords(
   sortedRecords: Array<{ record: PingRecord; time: number }>,

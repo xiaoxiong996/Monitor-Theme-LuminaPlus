@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiRequestError, getMe, getPublic, saveThemeSettings } from "@/services/api";
+import { ApiRequestError, getMe, getPingRecords, getPublic, saveThemeSettings } from "@/services/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,6 +23,7 @@ describe("monitor site metadata adapter", () => {
       theme: "LuminaPlus",
       oauth_enable: true,
       private_site: false,
+      metric_retention_days: 30,
       theme_settings: { showGroupTabs: false },
     });
     expect(fetchMock).toHaveBeenCalledWith(
@@ -70,6 +71,22 @@ describe("monitor site metadata adapter", () => {
   it("does not bypass access checks when site metadata itself is unavailable", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(getPublic()).rejects.toMatchObject({ status: 503, path: "/api/me" });
+  });
+
+  it("requests the full 30-day Ping window without truncating it to seven days", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      metrics: [], ping: [], probes: [], loss: {},
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const history = await getPingRecords("30", 30 * 24);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/nodes/30/metrics?hours=720&points=720&series=ping",
+      expect.objectContaining({ credentials: "include" }),
+    );
+    const windowMs = (history.rangeEndMs ?? 0) - (history.rangeStartMs ?? 0);
+    expect(windowMs).toBe(30 * 24 * 3_600_000);
   });
 
   it("saves server settings with PUT and reports errors", async () => {

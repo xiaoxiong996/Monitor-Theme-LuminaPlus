@@ -531,7 +531,8 @@ export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig>
     record_enabled: true,
     record_preserve_time: 0,
     ping_record_preserve_time: 0,
-    metric_retention_days: 7,
+    // 前端开放 30 天查询窗口；实际覆盖范围以服务端保留的数据为准。
+    metric_retention_days: 30,
     custom_head: "",
     custom_body: "",
     theme_settings: themeSettings,

@@ -1,20 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import UplotReact from "uplot-react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type uPlot from "uplot";
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
 import { usePingRecords } from "@/hooks/useRecords";
 import { InstancePanel, InstanceChartLoading } from "./InstancePanel";
 import {
-  buildChartTooltipHooks,
   colorForSeries,
-  createTimeAxisFormatter,
-  getAxisColors,
   toChartSeconds,
   useResponsiveChartSize,
-  type ChartTooltipState,
 } from "./chartShared";
-import { ChartTooltip, SwitchToggle } from "./ChartParts";
-import { alignPingChartRecords } from "./pingChartData";
+import { SwitchToggle } from "./ChartParts";
+import { PingHistoryPlot } from "./PingHistoryPlot";
+import { alignPingChartRecords, alignPingChartTimelines } from "./pingChartData";
 import {
   cutPeakValues,
   detectTypicalIntervalSeconds,
@@ -135,17 +131,9 @@ export function PingChart({
   const { resolvedAppearance } = usePreferences();
   const { w, h, ref: chartSizeRef } = useResponsiveChartSize("wide");
   const [hiddenTasks, setHiddenTasks] = useState<Set<number>>(new Set());
-  const [chartMetric, setChartMetric] = useState<"latency" | "loss">("latency");
+  const syncKey = useId();
   const [connectNulls, setConnectNulls] = useState(false);
   const [cutPeak, setCutPeak] = useState(false);
-  const chartRef = useRef<uPlot.AlignedData>([[]]);
-  const [tooltip, setTooltip] = useState<ChartTooltipState>({
-    show: false,
-    left: 0,
-    top: 0,
-    rows: [],
-    time: "",
-  });
   const isDark = resolvedAppearance === "dark";
   // API 顺序与后台任务权重一致，响应本身不一定包含可重排的权重。
   const tasks = useMemo(() => [...(data?.tasks ?? [])], [data]);
@@ -169,17 +157,18 @@ export function PingChart({
   );
   const taskKeySet = useMemo(() => new Set(tasks.map((task) => String(task.id))), [tasks]);
   const taskKeys = useMemo(() => tasks.map((task) => String(task.id)), [tasks]);
-  const taskIndexById = useMemo(
-    () => new Map(tasks.map((task, index) => [task.id, index] as const)),
-    [tasks],
-  );
   const visibleTasks = useMemo(
     () => tasks.filter((task) => !hiddenTasks.has(task.id)),
     [hiddenTasks, tasks],
   );
-  const visibleTaskIds = useMemo(
-    () => new Set(visibleTasks.map((task) => task.id)),
-    [visibleTasks],
+  const chartSeries = useMemo(
+    () => tasks.map((task, index) => ({
+      id: task.id,
+      label: taskLabels.get(task.id) ?? `任务 #${task.id}`,
+      color: taskColors.get(task.id) ?? colorForSeries(index, tasks.length),
+      show: !hiddenTasks.has(task.id),
+    })),
+    [hiddenTasks, taskColors, taskLabels, tasks],
   );
 
   useEffect(() => {
@@ -240,56 +229,41 @@ export function PingChart({
     };
   }, [data, sortedRecords, taskKeySet, tasks]);
 
-  // 对齐结果独立缓存；仅对当前指标执行断点处理和降采样，削峰不影响丢包率。
-  const latencyChart = useMemo(() => {
-    if (!chartPoints || chartMetric !== "latency") return null;
-    let points = chartPoints.latencyPoints;
-    if (cutPeak && taskKeys.length > 0) {
-      points = cutPeakValues(points, taskKeys);
-    }
-    points = insertMetricGapSentinels(points, chartPoints.gapOptions);
-    const times = points.map((point) => point.time);
-    // undefined 表示错相采样，null 表示真实断点。
-    const perTask = taskKeys.map((taskKey) =>
-      points.map((point) => point[taskKey]),
+  // Insert each metric's real gaps independently, then share their union of
+  // timestamps BEFORE downsampling. Equal cursor indices now mean equal times.
+  const pairedPoints = useMemo(() => {
+    if (!chartPoints) return null;
+    const latencyPoints = cutPeak && taskKeys.length > 0
+      ? cutPeakValues(chartPoints.latencyPoints, taskKeys)
+      : chartPoints.latencyPoints;
+    return alignPingChartTimelines(
+      insertMetricGapSentinels(latencyPoints, chartPoints.gapOptions),
+      insertMetricGapSentinels(chartPoints.lossPoints, chartPoints.gapOptions),
     );
+  }, [chartPoints, cutPeak, taskKeys]);
 
-    const reduced = downsampleAligned(times, perTask, MAX_RENDER_POINTS, !cutPeak);
+  const latencyChart = useMemo(() => {
+    if (!pairedPoints) return null;
+    const perTask = taskKeys.map((key) => pairedPoints.latencyPoints.map((point) => point[key]));
+    const reduced = downsampleAligned(pairedPoints.times, perTask, MAX_RENDER_POINTS, !cutPeak);
     const smoothed = smoothByCount(
       reduced.perTask,
       cutPeak ? SMOOTH_WINDOW_POINTS_PEAK : SMOOTH_WINDOW_POINTS,
     );
-
     return [reduced.times, ...smoothed] as uPlot.AlignedData;
-  }, [chartMetric, chartPoints, cutPeak, taskKeys]);
+  }, [cutPeak, pairedPoints, taskKeys]);
 
   const lossChart = useMemo(() => {
-    if (!chartPoints || chartMetric !== "loss") return null;
-    const lossPoints = insertMetricGapSentinels(
-      chartPoints.lossPoints,
-      chartPoints.gapOptions,
+    if (!pairedPoints || !chartPoints) return null;
+    const perTask = taskKeys.map((key) => pairedPoints.lossPoints.map((point) => point[key]));
+    const weights = taskKeys.map((key) =>
+      pairedPoints.times.map((time) => chartPoints.lossWeightMap.get(time)?.[key]),
     );
-    const lossTimes = lossPoints.map((point) => point.time);
-    const lossPerTask = taskKeys.map((taskKey) =>
-      lossPoints.map((point) => point[taskKey]),
+    const reduced = downsampleWeightedAligned(
+      pairedPoints.times, perTask, weights, MAX_RENDER_POINTS,
     );
-    const lossWeights = taskKeys.map((taskKey) =>
-      lossPoints.map((point) => chartPoints.lossWeightMap.get(point.time)?.[taskKey]),
-    );
-    const reducedLoss = downsampleWeightedAligned(
-      lossTimes,
-      lossPerTask,
-      lossWeights,
-      MAX_RENDER_POINTS,
-    );
-    return [reducedLoss.times, ...reducedLoss.perTask] as uPlot.AlignedData;
-  }, [chartMetric, chartPoints, taskKeys]);
-
-  const chart = chartMetric === "loss" ? lossChart : latencyChart;
-
-  useEffect(() => {
-    if (chart) chartRef.current = chart;
-  }, [chart]);
+    return [reduced.times, ...reduced.perTask] as uPlot.AlignedData;
+  }, [chartPoints, pairedPoints, taskKeys]);
 
   const requestedXRange = useMemo(() => historyChartRangeSeconds(data), [data]);
   const coverageMeta = useMemo(() => {
@@ -306,142 +280,10 @@ export function PingChart({
     };
   }, [data, tasks]);
   const coverageLabel = useMemo(() => {
-    const times = chart?.[0];
+    const times = latencyChart?.[0];
     if (!times?.length) return null;
     return historyCoverageLabel(coverageMeta, times[0], times[times.length - 1]);
-  }, [chart, coverageMeta]);
-
-  const yRange = useMemo<[number | null, number | null]>(() => {
-    if (!chart) return [null, null];
-    let min = Number.POSITIVE_INFINITY;
-    let max = Number.NEGATIVE_INFINITY;
-    for (let index = 0; index < tasks.length; index += 1) {
-      if (!visibleTaskIds.has(tasks[index].id)) continue;
-      const series = chart[index + 1] as Array<number | null | undefined> | undefined;
-      if (!series) continue;
-      for (const value of series) {
-        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-          if (value < min) min = value;
-          if (value > max) max = value;
-        }
-      }
-    }
-    if (chartMetric === "loss") {
-      if (max === Number.NEGATIVE_INFINITY || max <= 5) return [0, 5];
-      if (max <= 10) return [0, 10];
-      if (max <= 25) return [0, 25];
-      if (max <= 50) return [0, 50];
-      return [0, 100];
-    }
-    if (min === Number.POSITIVE_INFINITY) return [0, 100];
-    if (min === max) {
-      const pad = Math.max(5, min * 0.1);
-      return [Math.max(0, min - pad), max + pad];
-    }
-    const pad = Math.max(5, (max - min) * 0.12);
-    return [Math.max(0, min - pad), max + pad];
-  }, [chart, chartMetric, tasks, visibleTaskIds]);
-
-  const baseOptions = useMemo<Omit<uPlot.Options, "width" | "height"> | null>(() => {
-    if (!chart) return null;
-    const { grid, text } = getAxisColors(isDark);
-    const tooltipHooks = buildChartTooltipHooks({
-      dataRef: chartRef,
-      rangeHours: hours,
-      estimatedWidth: 196,
-      setTooltip,
-      buildRows: (idx) =>
-        visibleTasks
-          .map((task) => {
-            const taskIndex = taskIndexById.get(task.id) ?? 0;
-            const raw = chartRef.current[taskIndex + 1]?.[idx] as number | null | undefined;
-            return {
-              label: taskLabels.get(task.id) ?? `任务 #${task.id}`,
-              raw: typeof raw === "number" && Number.isFinite(raw) ? raw : null,
-              color: taskColors.get(task.id) ?? colorForSeries(taskIndex, tasks.length),
-            };
-          })
-          .sort((a, b) => {
-            if (a.raw == null) return b.raw == null ? 0 : 1;
-            if (b.raw == null) return -1;
-            return b.raw - a.raw;
-          })
-          .map(({ label, raw, color }) => ({
-            label,
-            value:
-              raw == null
-                ? "—"
-                : chartMetric === "loss"
-                  ? `${raw.toFixed(1)}%`
-                  : `${raw.toFixed(1)} ms`,
-            color,
-          })),
-    });
-    return {
-      padding: [10, 14, 12, 2],
-      cursor: { drag: { x: true, y: false } },
-      legend: { show: false },
-      scales: {
-        x: requestedXRange
-          ? { time: true, auto: false, range: () => requestedXRange }
-          : { time: true },
-        y: { auto: false, range: yRange },
-      },
-      axes: [
-        {
-          stroke: text,
-          grid: { stroke: grid, width: 1 },
-          ticks: { stroke: grid },
-          size: 36,
-          values: createTimeAxisFormatter(hours),
-        },
-        {
-          stroke: text,
-          grid: { stroke: grid, width: 1 },
-          ticks: { stroke: grid },
-          size: 54,
-          values: (_self, splits) =>
-            splits.map((value) =>
-              chartMetric === "loss"
-                ? `${Number(value.toFixed(1))}%`
-                : value === 0
-                  ? ""
-                  : `${Math.round(value)} ms`,
-            ),
-        },
-      ],
-      series: [
-        { label: "time" },
-        ...tasks.map((task, index) => ({
-          label: taskLabels.get(task.id) ?? `任务 #${task.id}`,
-          stroke: taskColors.get(task.id) ?? colorForSeries(index, tasks.length),
-          width: 1.7,
-          spanGaps: connectNulls,
-          show: !hiddenTasks.has(task.id),
-          points: { show: false },
-        })),
-      ],
-      hooks: {
-        init: [
-          (u) => {
-            u.root.setAttribute("role", "img");
-            u.root.setAttribute(
-              "aria-label",
-              `Ping ${chartMetric === "loss" ? "丢包率" : "延迟"}历史图表，共 ${tasks.length} 条线路`,
-            );
-          },
-          tooltipHooks.onInit,
-        ],
-        destroy: [tooltipHooks.onDestroy],
-        setCursor: [tooltipHooks.onSetCursor],
-      },
-    };
-  }, [chart, chartMetric, connectNulls, hiddenTasks, hours, isDark, requestedXRange, taskColors, taskIndexById, taskLabels, tasks, visibleTasks, yRange]);
-
-  const options = useMemo<uPlot.Options | null>(
-    () => (baseOptions ? { ...baseOptions, width: w, height: h } : null),
-    [baseOptions, w, h],
-  );
+  }, [latencyChart, coverageMeta]);
 
   const taskStats = useMemo(() => {
     const grouped = new Map<number, PingRecord[]>();
@@ -554,32 +396,12 @@ export function PingChart({
   return (
     <InstancePanel title="Ping 图表" description={coverageLabel ?? undefined}>
       <div className="instance-ping-toolbar">
-        <div className="instance-segmented instance-ping-metric-switch" aria-label="Ping 图表指标">
-          <button
-            type="button"
-            data-active={chartMetric === "latency" ? "true" : "false"}
-            aria-pressed={chartMetric === "latency"}
-            onClick={() => setChartMetric("latency")}
-          >
-            延迟
-          </button>
-          <button
-            type="button"
-            data-active={chartMetric === "loss" ? "true" : "false"}
-            aria-pressed={chartMetric === "loss"}
-            onClick={() => setChartMetric("loss")}
-          >
-            丢包率
-          </button>
-        </div>
-        {chartMetric === "latency" && (
-          <SwitchToggle
-            label="削峰平滑"
-            active={cutPeak}
-            onToggle={() => setCutPeak((value) => !value)}
-            title="对尖峰值做轻度平滑，仅影响图线显示"
-          />
-        )}
+        <SwitchToggle
+          label="削峰平滑"
+          active={cutPeak}
+          onToggle={() => setCutPeak((value) => !value)}
+          title="对尖峰值做轻度平滑，仅影响延迟图线显示"
+        />
         <SwitchToggle
           label="断点连线"
           active={connectNulls}
@@ -645,15 +467,41 @@ export function PingChart({
         })}
       </div>
 
-      <div ref={chartSizeRef} className="instance-uplot-wrap is-large">
-        {chart && options && visibleTasks.length > 0 ? (
+      <div ref={chartSizeRef} className="instance-ping-charts">
+        {latencyChart && lossChart && visibleTasks.length > 0 ? (
           <>
-            <UplotReact
-              key={`${uuid}-${hours}-${chartMetric}-${cutPeak ? "smooth" : "raw"}-${connectNulls ? "span" : "gap"}`}
-              options={options}
-              data={chart}
-            />
-            <ChartTooltip tooltip={tooltip} />
+            <section className="instance-ping-chart" aria-label="延迟">
+              <h3 className="instance-ping-chart-title">延迟</h3>
+              <PingHistoryPlot
+                key={`${uuid}-${hours}-latency`}
+                data={latencyChart}
+                metric="latency"
+                series={chartSeries}
+                syncKey={syncKey}
+                hours={hours}
+                isDark={isDark}
+                connectNulls={connectNulls}
+                xRange={requestedXRange}
+                width={w}
+                height={h}
+              />
+            </section>
+            <section className="instance-ping-chart" aria-label="丢包率">
+              <h3 className="instance-ping-chart-title">丢包率</h3>
+              <PingHistoryPlot
+                key={`${uuid}-${hours}-loss`}
+                data={lossChart}
+                metric="loss"
+                series={chartSeries}
+                syncKey={syncKey}
+                hours={hours}
+                isDark={isDark}
+                connectNulls={connectNulls}
+                xRange={requestedXRange}
+                width={w}
+                height={Math.max(180, Math.round(h * 0.65))}
+              />
+            </section>
           </>
         ) : (
           <div className="instance-empty">当前已隐藏全部线路，点击上方按钮可恢复显示</div>

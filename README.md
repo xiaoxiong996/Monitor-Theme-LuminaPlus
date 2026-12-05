@@ -4,9 +4,25 @@ LuminaPlus 是为 [monitor](https://github.com/monitor-probe/monitor) 移植的�
 
 本项目基于 [Komari-Theme-LuminaPlus](https://github.com/shanyang242/Komari-Theme-LuminaPlus) 移植，并继续遵循 MIT 许可证。
 
-维护仓库与发布地址：[kure29/Monitor-Theme-LuminaPlus](https://github.com/kure29/Monitor-Theme-LuminaPlus)
+本仓库维护与发布地址：[xiaoxiong996/Monitor-Theme-LuminaPlus](https://github.com/xiaoxiong996/Monitor-Theme-LuminaPlus)
+
+上游项目：[kure29/Monitor-Theme-LuminaPlus](https://github.com/kure29/Monitor-Theme-LuminaPlus)。本版本基于上游提交 `cbc6472fc7b1d707cc44d8863f6751b9ab606293` 修改，保留原作者署名及 MIT 许可证。
+
+## 本仓库 0.2.13 改动
+
+- Ping 详情页上方显示延迟，下方显示丢包率，两图共享时间坐标与游标；悬停时对齐同一时间槽。
+- 两图共用线路颜色、显示/隐藏和历史范围，分别保留缺失数据与真实断点。
+- 历史范围支持 1 小时 / 4 小时 / 1 天 / 7 天 / 30 天，默认 30 天；实际可见历史取决于服务端的数据保留时间。
+- 修复切换“削峰平滑”后延迟曲线消失的问题，保留已有拖拽缩放范围。
+- 主题的源码和自动更新地址指向本仓库，原作者署名保持不变。
+
+从 [最新 Release](https://github.com/xiaoxiong996/Monitor-Theme-LuminaPlus/releases/latest) 下载 **`theme.tar.gz`**，在 monitor 后台的主题管理页面上传并启用 LuminaPlus。无需下载源码自行打包。
+
+已有验证记录：TypeScript、ESLint、生产构建通过，51 个测试文件共 402 项测试通过。浏览器可视化验证尚未完成，安装后请检查上下图时间对齐及切换削峰平滑的实际效果。
 
 ![Monitor Theme LuminaPlus 预览](docs/images/monitor-theme-preview.png)
+
+上图沿用上游预览图，未展示本次延迟与丢包联动改动。
 
 ## 当前能力
 
